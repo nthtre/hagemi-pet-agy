@@ -97,12 +97,17 @@ HAGEMI.css = `
 .panel-section { margin: 11px 0 5px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: #7c5cd6; }
 .field { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 0; }
 .field > span { flex: 1 1 auto; }
-.field select, .field input[type="number"], .field textarea {
+.field select, .field input[type="number"], .field input[type="text"], .field input[type="password"], .field textarea {
   font: inherit; color: inherit; background: #faf8ff; border: 1px solid #d9cffb; border-radius: 7px; padding: 3px 6px; max-width: 148px;
 }
 .field input[type="number"] { width: 70px; }
+.field input[type="text"], .field input[type="password"] { width: 148px; box-sizing: border-box; }
 .field input[type="checkbox"] { accent-color: #8b5cf6; width: 15px; height: 15px; }
 .field textarea { width: 148px; resize: vertical; }
+.api-test-btn { margin: 4px 0 6px; padding: 5px 10px; }
+.api-test-status { font-size: 11px; margin-bottom: 4px; word-break: break-word; }
+.api-test-status[data-state="ok"] { color: #15803d; }
+.api-test-status[data-state="fail"] { color: #be123c; }
 .model-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
 .model-row { display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 6px; border: 1px solid #e4dafc; border-radius: 9px; background: #faf8ff; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; position: relative; }
 .model-row:focus-visible { outline: 2px solid #a78bfa; outline-offset: 1px; }
@@ -162,6 +167,9 @@ HAGEMI.css = `
 .chat-model-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-model-caret { flex: 0 0 auto; font-size: 9px; opacity: 0.75; }
 .chat-model-pick { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font: inherit; font-size: 12px; }
+.chat-model.static { cursor: default; }
+.chat-model.static:hover, .chat-model.static:focus-within { background: #ede4ff; box-shadow: none; }
+.chat-model.static .chat-model-caret, .chat-model.static .chat-model-pick { display: none; }
 .chat-model.changed { animation: hagemi-flash 0.9s ease-out; }
 .chat-btn { flex: 0 0 auto; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: #6b4fa0; font: inherit; font-size: 14px; line-height: 1; cursor: pointer; }
 .chat-btn:hover:not(:disabled) { background: #ede4ff; }

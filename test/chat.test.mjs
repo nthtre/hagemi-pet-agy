@@ -20,7 +20,7 @@ const failure = (status, code, detail = '') => Object.assign(new Error(`GetModel
 
 // A language server that answers per model, recording what it was asked.
 // look stands in for agy, which a test must never run for real.
-function harness({ answers = {}, model = 'Gemini 4 Carbon (High)', list = [model], fallbackToOthers = true, configs = CONFIGS, look = async () => ({ text: 'happy|Stub look.', conversationId: null }) } = {}) {
+function harness({ answers = {}, model = 'Gemini 4 Carbon (High)', list = [model], fallbackToOthers = true, configs = CONFIGS, aiOverrides = {}, callCustomApi, look = async () => ({ text: 'happy|Stub look.', conversationId: null }) } = {}) {
   let clock = 1_000_000;
   const calls = [], changes = [], looks = [];
   const ls = {
@@ -37,9 +37,9 @@ function harness({ answers = {}, model = 'Gemini 4 Carbon (High)', list = [model
     refresh: async () => configs,
     resolve: wanted => configs.find(c => c.label === wanted) || null,
   };
-  const settings = { ai: { models: list, fallbackToOthers, personaExtra: '' } };
+  const settings = { ai: { provider: 'antigravity', models: list, fallbackToOthers, personaExtra: '', ...aiOverrides } };
   const chat = new Chat({
-    ls, models, getSettings: () => settings, getLanguage: () => 'en', tmpDir: SCRATCH,
+    ls, models, callCustomApi, getSettings: () => settings, getLanguage: () => 'en', tmpDir: SCRATCH,
     now: () => clock, onChange: state => changes.push(state), look, onLook: (looking, id) => looks.push([looking, id]),
   });
   return { chat, calls, changes, looks, settings, advance: ms => { clock += ms; } };
@@ -245,4 +245,60 @@ test('one message at a time, and empty ones are ignored', async () => {
   assert.equal(calls.length, 1);
   chat.clear();
   assert.deepEqual(chat.state().messages, []);
+});
+
+test('custom API chat sends multi-turn messages directly without touching Antigravity LS', async () => {
+  const seen = [];
+  const { chat, calls } = harness({
+    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', apiModel: 'deepseek-flash' },
+    callCustomApi: async args => {
+      seen.push(args);
+      return { text: 'smug|DeepSeek meow!', totalTokens: 60 };
+    },
+  });
+  assert.equal(chat.state().model, 'deepseek-flash');
+  await chat.send({ text: 'hello' });
+  await chat.send({ text: 'second turn' });
+  assert.equal(calls.length, 0);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].provider, 'openai');
+  assert.equal(seen[1].model, 'deepseek-flash');
+  assert.match(seen[1].system, /Hagemi/);
+  assert.deepEqual(seen[1].messages, [
+    { role: 'user', text: 'hello' },
+    { role: 'model', text: 'DeepSeek meow!' },
+    { role: 'user', text: 'second turn' },
+  ]);
+  assert.equal(chat.state().messages.at(-1).text, 'DeepSeek meow!');
+  assert.equal(chat.state().messages.at(-1).mood, 'smug');
+});
+
+test('custom API chat reports config, auth, rate, and unsupported-vision errors clearly', async () => {
+  const unconfigured = harness({
+    aiOverrides: { provider: 'openai', apiBaseUrl: '', apiKey: '', apiModel: 'deepseek-flash' },
+    callCustomApi: async () => { throw new Error('should not run'); },
+  });
+  await unconfigured.chat.send({ text: 'hi' });
+  assert.equal(unconfigured.chat.state().messages.at(-1).key, 'chat_error_custom_config');
+
+  const authFail = harness({
+    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'bad', apiModel: 'deepseek-flash' },
+    callCustomApi: async () => { throw Object.assign(new Error('401'), { status: 401 }); },
+  });
+  await authFail.chat.send({ text: 'hi' });
+  assert.equal(authFail.chat.state().messages.at(-1).key, 'chat_error_custom_auth');
+
+  const noVision = harness({
+    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', apiModel: 'deepseek-v4-pro' },
+    callCustomApi: async () => { throw Object.assign(new Error('400'), { status: 400 }); },
+  });
+  await noVision.chat.send({ text: 'look', image: 'SU1BR0U=' });
+  assert.equal(noVision.chat.state().messages.at(-1).key, 'chat_error_vision_unsupported');
+
+  const rateLimited = harness({
+    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', apiModel: 'deepseek-flash' },
+    callCustomApi: async () => { throw Object.assign(new Error('429'), { status: 429 }); },
+  });
+  await rateLimited.chat.send({ text: 'hi' });
+  assert.equal(rateLimited.chat.state().messages.at(-1).key, 'chat_error_custom_rate');
 });

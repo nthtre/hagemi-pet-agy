@@ -23,10 +23,14 @@ export const DEFAULTS = Object.freeze({
   quota: Object.freeze({ lowAt: 0.25, criticalAt: 0.1, resetSoonMin: 20 }),
   ai: Object.freeze({
     enabled: true,
+    provider: 'antigravity',
     // Tried in order for her comments and her chat: when one fails, the next answers.
     models: Object.freeze(['Gemini 4 Hydrogen (Low)']),
     // Once every listed model has failed, other Gemini models with quota may still answer.
     fallbackToOthers: true,
+    apiBaseUrl: '',
+    apiKey: '',
+    apiModel: '',
     minIntervalMin: 2,
     maxPerHour: 30,
     maxPerDay: 300,
@@ -44,6 +48,12 @@ const number = (value, low, high, fallback) => {
   return Number.isFinite(parsed) ? Math.min(high, Math.max(low, parsed)) : fallback;
 };
 const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
+const httpUrl = (value, fallback) => {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim().slice(0, 300);
+  if (!trimmed) return '';
+  return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed.replace(/\/+$/, '') : fallback;
+};
 export const MAX_MODELS = 8;
 // Model names in order, each once; an empty or unreadable list keeps what was there.
 const names = (value, fallback) => {
@@ -110,8 +120,12 @@ export function sanitize(input = {}, base = DEFAULTS) {
     },
     ai: {
       enabled: bool(ai.enabled, base.ai.enabled),
+      provider: oneOf(ai.provider, ['antigravity', 'openai', 'anthropic', 'gemini'], base.ai.provider),
       models: names(ai.models, [...base.ai.models]),
       fallbackToOthers: bool(ai.fallbackToOthers, base.ai.fallbackToOthers),
+      apiBaseUrl: httpUrl(ai.apiBaseUrl, base.ai.apiBaseUrl),
+      apiKey: typeof ai.apiKey === 'string' ? ai.apiKey.trim().slice(0, 300) : base.ai.apiKey,
+      apiModel: typeof ai.apiModel === 'string' ? ai.apiModel.trim().slice(0, 120) : base.ai.apiModel,
       minIntervalMin: number(ai.minIntervalMin, 1, 1440, base.ai.minIntervalMin),
       maxPerHour: number(ai.maxPerHour, 0, 60, base.ai.maxPerHour),
       maxPerDay: number(ai.maxPerDay, 0, 500, base.ai.maxPerDay),

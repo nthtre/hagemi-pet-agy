@@ -382,6 +382,23 @@ HAGEMI.boot = async function boot(send, options = {}) {
   // ---- Settings -------------------------------------------------------------------------
   // Settings live on the pet: the app offers plugins no way to open a pane on demand.
   let modelChoices = [], usage = null;
+  let apiTestState = null, apiTestButton = null, apiTestStatus = null;
+  function renderApiTest() {
+    if (!apiTestButton || !apiTestStatus) return;
+    const testing = apiTestState?.phase === 'testing';
+    apiTestButton.disabled = testing;
+    apiTestButton.textContent = testing ? (ui.ai_testing || 'Testing…') : (ui.ai_test || 'Test API connection');
+    if (!apiTestState || testing) {
+      apiTestStatus.textContent = '';
+      apiTestStatus.removeAttribute('data-state');
+      apiTestStatus.style.display = 'none';
+      return;
+    }
+    apiTestStatus.style.display = 'block';
+    apiTestStatus.dataset.state = apiTestState.phase;
+    const prefix = apiTestState.phase === 'ok' ? (ui.ai_test_ok || 'Connected: ') : (ui.ai_test_fail || 'Failed: ');
+    apiTestStatus.textContent = `${prefix}${apiTestState.text || ''}`;
+  }
   function renderUpdate() {
     if (!updateCard) return;
     updateCard.replaceChildren();
@@ -564,6 +581,16 @@ HAGEMI.boot = async function boot(send, options = {}) {
       control.addEventListener('change', () => onChange(Number(control.value)));
       return control;
     };
+    const textInput = (value, placeholder, type, onChange) => {
+      const control = document.createElement('input');
+      control.type = type;
+      control.value = value || '';
+      control.placeholder = placeholder || '';
+      control.spellcheck = false;
+      control.autocomplete = 'off';
+      control.addEventListener('change', () => onChange(control.value));
+      return control;
+    };
 
     // Pet
     field(ui.language || 'Language', select(s.language, [['auto', ui.language_auto], ['en', ui.language_en], ['zhs', ui.language_zhs]], value => patch({ language: value })));
@@ -577,86 +604,145 @@ HAGEMI.boot = async function boot(send, options = {}) {
     // AI
     into = tabButtons.ai.pane;
     field(ui.ai_enabled || 'Use AI', check(ai.enabled, value => patch({ ai: { enabled: value } })));
-    // Her models, tried in order: the first answers, and each next one takes over when it fails.
-    const list = Array.isArray(ai.models) && ai.models.length ? ai.models : [];
-    const setList = next => { patch({ ai: { models: next } }); rerenderPanel(); };
-    section(ui.ai_models || 'Models, tried in order');
-    const rows = make('div', 'model-list', into);
-    // Dragged into order. The row follows the pointer and the list commits on release; with the
-    // keyboard, Alt+Up and Alt+Down move the focused row.
-    const rank = () => [...rows.querySelectorAll('.model-row')].forEach((row, index) => { row.firstChild.textContent = String(index + 1); });
-    const order = () => [...rows.querySelectorAll('.model-row')].map(row => row.dataset.model);
-    list.forEach(label => {
-      const row = make('div', 'model-row', rows);
-      row.dataset.model = label;
-      row.tabIndex = 0;
-      row.title = ui.ai_model_drag || 'Drag to reorder';
-      row.setAttribute('aria-label', label);
-      make('span', 'model-rank', row);
-      const name = make('span', 'model-name', row);
-      name.textContent = label;
-      if (modelChoices.length && !modelChoices.includes(label)) row.classList.add('unknown');
-      make('span', 'model-grip', row).textContent = '⠿';
-      const remove = button('model-btn', row, '×', () => setList(list.filter(other => other !== label)));
-      remove.disabled = list.length < 2;
-      remove.title = ui.ai_model_remove || 'Remove';
-      remove.setAttribute('aria-label', `${remove.title}: ${label}`);
-      let drag = null;
-      listen(row, 'pointerdown', event => {
-        if (event.button !== 0 || list.length < 2 || event.target.closest('button')) return;
-        event.preventDefault();
-        row.setPointerCapture(event.pointerId);
-        drag = { id: event.pointerId, startY: event.clientY, top: row.offsetTop };
-        row.classList.add('dragging');
+    const provider = ai.provider || 'antigravity';
+    field(ui.ai_provider || 'AI source', select(provider, [
+      ['antigravity', ui.ai_provider_antigravity || 'Antigravity (built-in)'],
+      ['openai', ui.ai_provider_openai || 'Custom OpenAI-compatible'],
+      ['anthropic', ui.ai_provider_anthropic || 'Custom Anthropic'],
+      ['gemini', ui.ai_provider_gemini || 'Custom Gemini'],
+    ], value => {
+      apiTestState = null;
+      patch({ ai: { provider: value } });
+      rerenderPanel();
+    }));
+    apiTestButton = null;
+    apiTestStatus = null;
+    if (provider === 'antigravity') {
+      // Her models, tried in order: the first answers, and each next one takes over when it fails.
+      const list = Array.isArray(ai.models) && ai.models.length ? ai.models : [];
+      const setList = next => { patch({ ai: { models: next } }); rerenderPanel(); };
+      section(ui.ai_models || 'Models, tried in order');
+      const rows = make('div', 'model-list', into);
+      // Dragged into order. The row follows the pointer and the list commits on release; with the
+      // keyboard, Alt+Up and Alt+Down move the focused row.
+      const rank = () => [...rows.querySelectorAll('.model-row')].forEach((row, index) => { row.firstChild.textContent = String(index + 1); });
+      const order = () => [...rows.querySelectorAll('.model-row')].map(row => row.dataset.model);
+      list.forEach(label => {
+        const row = make('div', 'model-row', rows);
+        row.dataset.model = label;
+        row.tabIndex = 0;
+        row.title = ui.ai_model_drag || 'Drag to reorder';
+        row.setAttribute('aria-label', label);
+        make('span', 'model-rank', row);
+        const name = make('span', 'model-name', row);
+        name.textContent = label;
+        if (modelChoices.length && !modelChoices.includes(label)) row.classList.add('unknown');
+        make('span', 'model-grip', row).textContent = '⠿';
+        const remove = button('model-btn', row, '×', () => setList(list.filter(other => other !== label)));
+        remove.disabled = list.length < 2;
+        remove.title = ui.ai_model_remove || 'Remove';
+        remove.setAttribute('aria-label', `${remove.title}: ${label}`);
+        let drag = null;
+        listen(row, 'pointerdown', event => {
+          if (event.button !== 0 || list.length < 2 || event.target.closest('button')) return;
+          event.preventDefault();
+          row.setPointerCapture(event.pointerId);
+          drag = { id: event.pointerId, startY: event.clientY, top: row.offsetTop };
+          row.classList.add('dragging');
+        });
+        listen(row, 'pointermove', event => {
+          if (!drag || event.pointerId !== drag.id) return;
+          // Swap with a neighbour once the row passes its middle, then keep following the pointer.
+          const centre = drag.top + event.clientY - drag.startY + row.offsetHeight / 2;
+          const middle = other => other.offsetTop + other.offsetHeight / 2;
+          const after = () => (row.nextElementSibling?.classList.contains('model-row') ? row.nextElementSibling : null);
+          // Neighbours move around the dragged row: moving the row itself would drop its pointer capture.
+          while (row.previousElementSibling && centre < middle(row.previousElementSibling)) rows.insertBefore(row.previousElementSibling, row.nextElementSibling);
+          while (after() && centre > middle(after())) rows.insertBefore(after(), row);
+          row.style.transform = `translateY(${drag.top + event.clientY - drag.startY - row.offsetTop}px)`;
+          rank();
+        });
+        const drop = event => {
+          if (!drag || event.pointerId !== drag.id) return;
+          drag = null;
+          row.classList.remove('dragging');
+          row.style.transform = '';
+          const next = order();
+          if (next.join('\n') !== list.join('\n')) setList(next);
+        };
+        listen(row, 'pointerup', drop);
+        listen(row, 'pointercancel', drop);
+        listen(row, 'keydown', event => {
+          const step = event.altKey && { ArrowUp: -1, ArrowDown: 1 }[event.key];
+          const index = list.indexOf(label);
+          if (!step || !list[index + step]) return;
+          event.preventDefault();
+          const next = [...list];
+          [next[index], next[index + step]] = [next[index + step], next[index]];
+          setList(next);
+          // The panel was rebuilt: keep the keyboard on the row that moved.
+          [...panel.querySelectorAll('.model-row')].find(other => other.dataset.model === label)?.focus();
+        });
       });
-      listen(row, 'pointermove', event => {
-        if (!drag || event.pointerId !== drag.id) return;
-        // Swap with a neighbour once the row passes its middle, then keep following the pointer.
-        const centre = drag.top + event.clientY - drag.startY + row.offsetHeight / 2;
-        const middle = other => other.offsetTop + other.offsetHeight / 2;
-        const after = () => (row.nextElementSibling?.classList.contains('model-row') ? row.nextElementSibling : null);
-        // Neighbours move around the dragged row: moving the row itself would drop its pointer capture.
-        while (row.previousElementSibling && centre < middle(row.previousElementSibling)) rows.insertBefore(row.previousElementSibling, row.nextElementSibling);
-        while (after() && centre > middle(after())) rows.insertBefore(after(), row);
-        row.style.transform = `translateY(${drag.top + event.clientY - drag.startY - row.offsetTop}px)`;
-        rank();
-      });
-      const drop = event => {
-        if (!drag || event.pointerId !== drag.id) return;
-        drag = null;
-        row.classList.remove('dragging');
-        row.style.transform = '';
-        const next = order();
-        if (next.join('\n') !== list.join('\n')) setList(next);
+      rank();
+      const addable = modelChoices.filter(label => !list.includes(label));
+      if (addable.length && list.length < 8) {
+        const add = select('', [['', ui.ai_model_add || '+ Add a model…'], ...addable.map(label => [label, label])], value => { if (value) setList([...list, value]); });
+        add.className = 'model-add';
+        rows.appendChild(add);
+      }
+      field(ui.ai_fallbackToOthers || 'If all of these fail, try other Gemini models', check(ai.fallbackToOthers !== false, value => patch({ ai: { fallbackToOthers: value } })));
+    } else {
+      const baseHints = {
+        openai: 'https://api.deepseek.com',
+        anthropic: 'https://api.anthropic.com/v1',
+        gemini: 'https://generativelanguage.googleapis.com/v1beta',
       };
-      listen(row, 'pointerup', drop);
-      listen(row, 'pointercancel', drop);
-      listen(row, 'keydown', event => {
-        const step = event.altKey && { ArrowUp: -1, ArrowDown: 1 }[event.key];
-        const index = list.indexOf(label);
-        if (!step || !list[index + step]) return;
-        event.preventDefault();
-        const next = [...list];
-        [next[index], next[index + step]] = [next[index + step], next[index]];
-        setList(next);
-        // The panel was rebuilt: keep the keyboard on the row that moved.
-        [...panel.querySelectorAll('.model-row')].find(other => other.dataset.model === label)?.focus();
+      const modelHints = {
+        openai: 'deepseek-flash / gpt-5.4-nano',
+        anthropic: 'claude-haiku-5-5',
+        gemini: 'gemini-3.5-flash-lite',
+      };
+      const baseUrlInput = textInput(ai.apiBaseUrl, baseHints[provider] || '', 'text', value => {
+        apiTestState = null;
+        renderApiTest();
+        patch({ ai: { apiBaseUrl: value } });
       });
-    });
-    rank();
-    const addable = modelChoices.filter(label => !list.includes(label));
-    if (addable.length && list.length < 8) {
-      const add = select('', [['', ui.ai_model_add || '+ Add a model…'], ...addable.map(label => [label, label])], value => { if (value) setList([...list, value]); });
-      add.className = 'model-add';
-      rows.appendChild(add);
+      const apiKeyInput = textInput(ai.apiKey, ui.ai_apiKey_placeholder || 'Blank = HAGEMI_API_KEY / local', 'password', value => {
+        apiTestState = null;
+        renderApiTest();
+        patch({ ai: { apiKey: value } });
+      });
+      const apiModelInput = textInput(ai.apiModel, modelHints[provider] || '', 'text', value => {
+        apiTestState = null;
+        renderApiTest();
+        patch({ ai: { apiModel: value } });
+      });
+      field(ui.ai_apiBaseUrl || 'API Base URL', baseUrlInput);
+      field(ui.ai_apiKey || 'API Key', apiKeyInput);
+      field(ui.ai_apiModel || 'Custom model', apiModelInput);
+      apiTestButton = make('button', 'update-button api-test-btn', into);
+      apiTestButton.type = 'button';
+      apiTestButton.addEventListener('click', () => {
+        const draft = { provider, apiBaseUrl: baseUrlInput.value, apiKey: apiKeyInput.value, apiModel: apiModelInput.value };
+        settings = { ...settings, ai: { ...settings.ai, ...draft } };
+        apiTestState = { phase: 'testing' };
+        renderApiTest();
+        send({ type: 'ai_test', ai: draft });
+      });
+      apiTestStatus = make('div', 'panel-note api-test-status', into);
+      apiTestStatus.setAttribute('role', 'status');
+      apiTestStatus.setAttribute('aria-live', 'polite');
+      renderApiTest();
     }
-    field(ui.ai_fallbackToOthers || 'If all of these fail, try other Gemini models', check(ai.fallbackToOthers !== false, value => patch({ ai: { fallbackToOthers: value } })));
     field(ui.ai_contextLevel || 'What she can see', select(ai.contextLevel, [['minimal', ui.context_minimal], ['titles', ui.context_titles], ['snippets', ui.context_snippets]], value => patch({ ai: { contextLevel: value } })));
     field(ui.ai_minIntervalMin || 'Minutes between', number(ai.minIntervalMin, 1, 1440, value => patch({ ai: { minIntervalMin: value } })));
     field(ui.ai_maxPerHour || 'Max per hour', number(ai.maxPerHour, 0, 60, value => patch({ ai: { maxPerHour: value } })));
     field(ui.ai_maxPerDay || 'Max per day', number(ai.maxPerDay, 0, 500, value => patch({ ai: { maxPerDay: value } })));
     field(ui.ai_dailyTokenBudget || 'Daily token budget', number(ai.dailyTokenBudget, 0, 500000, value => patch({ ai: { dailyTokenBudget: value } })));
-    field(ui.ai_pauseBelowQuota || 'Stop below quota %', number(Math.round((ai.pauseBelowQuota ?? 0.1) * 100), 0, 100, value => patch({ ai: { pauseBelowQuota: value / 100 } })));
+    if (provider === 'antigravity') {
+      field(ui.ai_pauseBelowQuota || 'Stop below quota %', number(Math.round((ai.pauseBelowQuota ?? 0.1) * 100), 0, 100, value => patch({ ai: { pauseBelowQuota: value / 100 } })));
+    }
     field(ui.ai_onlyWhenFocused || 'Only when focused', check(ai.onlyWhenFocused, value => patch({ ai: { onlyWhenFocused: value } })));
     const persona = document.createElement('textarea');
     persona.rows = 2;
@@ -817,10 +903,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
     c.hint.textContent = t('chat_hint', '');
     // The model that will answer, which changes by itself when one runs out.
     const model = chatState.model || '';
+    const customProvider = !!(settings.ai?.provider && settings.ai.provider !== 'antigravity');
     c.modelText.textContent = `✦ ${model}`;
-    c.model.title = t('chat_pick_model', 'Switch model');
+    c.model.classList.toggle('static', customProvider);
+    c.picker.disabled = customProvider;
+    c.model.title = customProvider ? `${settings.ai.provider}: ${model}` : t('chat_pick_model', 'Switch model');
     c.model.style.display = model ? '' : 'none';
-    renderModelPicker(model);
+    if (!customProvider) renderModelPicker(model);
     if (shownModel && model !== shownModel) { c.model.classList.remove('changed'); void c.model.offsetWidth; c.model.classList.add('changed'); }
     shownModel = model;
     const nearBottom = c.log.scrollHeight - c.log.scrollTop - c.log.clientHeight < 40;
@@ -1348,6 +1437,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
         modelChoices = message.models || modelChoices;
         usage = message.usage || usage;
         if (chatOpen()) renderChat();
+        break;
+      case 'ai_test':
+        apiTestState = message.ok
+          ? { phase: 'ok', text: message.preview || '' }
+          : { phase: 'fail', text: message.error || '' };
+        renderApiTest();
         break;
       case 'heartbeat':
         applyVisibility();

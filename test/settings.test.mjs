@@ -131,3 +131,20 @@ test('the model list is kept in order, each name once, and saved as a whole', ()
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).ai, { models: ['Gemini 4 Neon (Medium)', 'Gemini 4 Hydrogen (Low)'], fallbackToOthers: false });
   assert.deepEqual(new SettingsStore(file).value.ai.models, ['Gemini 4 Neon (Medium)', 'Gemini 4 Hydrogen (Low)']);
 });
+
+test('custom API settings are validated and persisted', () => {
+  const bad = sanitize({ ai: { provider: 'unknown', apiBaseUrl: 'ftp://evil.local', apiKey: '  sk-test  ', apiModel: '  deepseek-flash  ' } });
+  assert.equal(bad.ai.provider, 'antigravity');
+  assert.equal(bad.ai.apiBaseUrl, '');
+  assert.equal(bad.ai.apiKey, 'sk-test');
+  assert.equal(bad.ai.apiModel, 'deepseek-flash');
+
+  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  const store = new SettingsStore(file);
+  store.patch({ ai: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com/', apiKey: 'sk-ds', apiModel: 'deepseek-flash' } });
+  const reloaded = new SettingsStore(file);
+  assert.equal(reloaded.value.ai.provider, 'openai');
+  assert.equal(reloaded.value.ai.apiBaseUrl, 'https://api.deepseek.com');
+  assert.equal(reloaded.value.ai.apiKey, 'sk-ds');
+  assert.equal(reloaded.value.ai.apiModel, 'deepseek-flash');
+});
