@@ -2,6 +2,7 @@
 // They come from the language server's record of each model call. That record repeats the whole
 // system prompt per call, so only new calls are ever fetched, and only a few numbers are kept.
 import { fill } from './lines.mjs';
+import { findPendingCompaction } from './monitor.mjs';
 import { formatDuration } from './quota.mjs';
 
 const KEEP = 12;
@@ -9,6 +10,7 @@ const RECENT = 8;
 // Replies made only of a tool call arrive in one burst, which would read as thousands of tokens a
 // second. Only calls that streamed for a while say anything about speed.
 const MIN_STREAM_S = 1;
+const TAIL_CHECK_STEPS = 24;
 
 const count = value => {
   const number = Number(value);
@@ -20,10 +22,38 @@ const seconds = value => {
   return Number.isFinite(number) && number >= 0 ? number : null;
 };
 
+// Non-chat fixed overhead from a call's tokenBreakdown (system prompt, tools, rules, skills,
+// MCP, workflows, plugins). Kept across a compaction when replacing the old chat history.
+function fixedTokensFromBreakdown(window, usage) {
+  const groups = Array.isArray(window?.tokenBreakdown?.groups) ? window.tokenBreakdown.groups : null;
+  if (!groups || !groups.length) return null;
+  let fixed = 0, chatTokens = 0, seenSystem = false;
+  for (const group of groups) {
+    const type = String(group?.type ?? '').toUpperCase();
+    const tokens = count(group?.numTokens ?? group?.tokens);
+    if (type === '7' || type.includes('CHAT_MESSAGES')) {
+      chatTokens += tokens;
+    } else {
+      fixed += tokens;
+      if (type === '1' || type === '2' || type.includes('SYSTEM_PROMPT') || type.includes('TOOLS')) seenSystem = true;
+    }
+  }
+  if (!seenSystem && chatTokens > 0) {
+    const apiInput = count(usage?.inputTokens) + count(usage?.cacheReadTokens);
+    if (apiInput > chatTokens) fixed += apiInput - chatTokens;
+  }
+  return fixed;
+}
+
 export function parseCall(entry) {
   const chat = entry?.chatModel;
   if (!chat) return null;
-  const usage = chat.usage || {}, window = chat.chatStartMetadata?.contextWindowMetadata || {};
+  const usage = chat.usage || {}, start = chat.chatStartMetadata || {}, window = start.contextWindowMetadata || {};
+  const steps = Array.isArray(entry.stepIndices) ? entry.stepIndices.map(Number).filter(Number.isFinite) : [];
+  const startStep = start.startStepIndex != null && start.startStepIndex !== '' && Number.isFinite(Number(start.startStepIndex)) ? Number(start.startStepIndex) : null;
+  const lastStep = steps.length ? Math.max(...steps) : startStep;
+  const rawCk = start.checkpointIndex;
+  const checkpointIndex = rawCk != null && rawCk !== '' && Number.isFinite(Number(rawCk)) ? Number(rawCk) : null;
   return {
     model: typeof chat.modelDisplayName === 'string' ? chat.modelDisplayName : '',
     output: count(usage.outputTokens),
@@ -31,12 +61,23 @@ export function parseCall(entry) {
     stream: seconds(chat.streamingDuration),
     contextUsed: count(window.estimatedTokensUsed) || null,
     contextMax: count(window.maxContextTokens) || null,
+    checkpointIndex,
+    lastStep,
+    fixedTokens: fixedTokensFromBreakdown(window, usage),
   };
+}
+
+function isCompactionNewer(compaction, sized) {
+  if (!compaction) return false;
+  if (!sized) return true;
+  if (compaction.checkpointIndex != null && sized.checkpointIndex != null) return compaction.checkpointIndex > sized.checkpointIndex;
+  if (compaction.stepIndex != null && sized.lastStep != null) return compaction.stepIndex > sized.lastStep;
+  return true;
 }
 
 // Pure: what the recent calls add up to. Speed counts thinking too, since it streams in the same
 // window; the time to first token is a median because a single slow start is common.
-export function summarizeCalls(calls, { recent = RECENT } = {}) {
+export function summarizeCalls(calls, { recent = RECENT, compaction = null } = {}) {
   if (!calls.length) return null;
   const window = calls.slice(-recent);
   const timed = window.filter(call => call.stream >= MIN_STREAM_S && call.output > 0);
@@ -44,18 +85,26 @@ export function summarizeCalls(calls, { recent = RECENT } = {}) {
   const starts = window.map(call => call.ttft).filter(value => value > 0).sort((a, b) => a - b);
   const middle = starts.length >> 1;
   const sized = calls.findLast(call => call.contextMax);
+  const compacted = isCompactionNewer(compaction, sized);
+  let contextUsed = sized?.contextUsed ?? null, contextEstimated = false;
+  if (compacted) {
+    const estimated = (sized?.fixedTokens || 0) + (compaction.summaryTokens || 0) + (compaction.postTokens || 0);
+    contextUsed = estimated > 0 ? estimated : null;
+    contextEstimated = estimated > 0;
+  }
   return {
     model: calls.findLast(call => call.model)?.model || '',
-    contextUsed: sized?.contextUsed ?? null,
+    contextUsed,
     contextMax: sized?.contextMax ?? null,
+    contextEstimated,
     speed: streamed ? timed.reduce((sum, call) => sum + call.output, 0) / streamed : null,
     ttft: starts.length ? (starts.length % 2 ? starts[middle] : (starts[middle - 1] + starts[middle]) / 2) : null,
   };
 }
 
 export class SessionStats {
-  constructor({ ls, keep = KEEP, minIntervalMs = 3000, now = Date.now }) {
-    Object.assign(this, { ls, keep, minIntervalMs, now });
+  constructor({ ls, keep = KEEP, minIntervalMs = 3000, now = Date.now, checkCompaction = false }) {
+    Object.assign(this, { ls, keep, minIntervalMs, now, checkCompaction });
     this.entries = new Map();
     this.busy = false;
     this.current = null;
@@ -64,6 +113,14 @@ export class SessionStats {
   fetch(id, offset) {
     return this.ls.call('GetCascadeTrajectoryGeneratorMetadata', { cascadeId: id, generatorMetadataOffset: offset }, 20000)
       .then(response => (Array.isArray(response?.generatorMetadata) ? response.generatorMetadata : []));
+  }
+
+  async fetchTailCompaction(id, steps) {
+    const offset = Math.max(0, steps - TAIL_CHECK_STEPS);
+    try {
+      const response = await this.ls.call('GetCascadeTrajectorySteps', { cascadeId: id, stepOffset: offset }, 12000);
+      return findPendingCompaction(response?.steps, offset);
+    } catch { return null; }
   }
 
   // Finds the end of the record without reading it from the start: a model call makes at least
@@ -79,7 +136,7 @@ export class SessionStats {
     }
   }
 
-  // focus: { id, steps } of the conversation to describe. Returns the summary, or null.
+  // focus: { id, steps, compaction? } of the conversation to describe. Returns the summary, or null.
   async refresh(focus) {
     if (!focus?.id) return (this.current = null);
     const now = this.now();
@@ -93,7 +150,7 @@ export class SessionStats {
       this.busy = true;
       try {
         if (!entry) {
-          entry = { ...await this.seek(focus.id, focus.steps), steps: focus.steps, at: now };
+          entry = { ...await this.seek(focus.id, focus.steps), steps: focus.steps, at: now, compaction: null };
           this.entries.set(focus.id, entry);
           // Only the conversations in view are worth remembering.
           while (this.entries.size > 4) this.entries.delete(this.entries.keys().next().value);
@@ -104,9 +161,20 @@ export class SessionStats {
           entry.steps = focus.steps;
           entry.at = now;
         }
+        // The monitor says whether a compaction is pending when it reads the conversation's tail
+        // (null: none). Only without that answer are the last steps fetched here.
+        if (focus.compaction !== undefined) {
+          entry.compaction = focus.compaction;
+        } else if (this.checkCompaction && focus.steps > 0) {
+          const lastCall = entry.calls.at(-1);
+          const hasTrailingSteps = !lastCall || lastCall.lastStep == null || lastCall.lastStep < focus.steps - 1;
+          entry.compaction = hasTrailingSteps ? await this.fetchTailCompaction(focus.id, focus.steps) : null;
+        }
       } finally { this.busy = false; }
     }
-    this.current = entry ? summarizeCalls(entry.calls) : null;
+    if (!entry) return (this.current = null);
+    const compaction = focus.compaction ?? entry.compaction ?? null;
+    this.current = summarizeCalls(entry.calls, { compaction });
     return this.current;
   }
 }
@@ -129,7 +197,8 @@ export function sessionRows(summary, focus, strings, language = 'en') {
   const rows = [{ kind: 'head', label: summary.model || strings.hud_chat }];
   if (summary.contextUsed && summary.contextMax) {
     const used = Math.min(1, summary.contextUsed / summary.contextMax);
-    rows.push({ label: strings.hud_context, level: used, tone: contextTone(used), value: `${compactTokens(summary.contextUsed)} / ${compactTokens(summary.contextMax)}` });
+    const prefix = summary.contextEstimated ? '~' : '';
+    rows.push({ label: strings.hud_context, level: used, tone: contextTone(used), value: `${prefix}${compactTokens(summary.contextUsed)} / ${compactTokens(summary.contextMax)}` });
   }
   const zh = language === 'zhs';
   rows.push({

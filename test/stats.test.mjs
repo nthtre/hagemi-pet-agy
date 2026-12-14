@@ -4,19 +4,40 @@ import { UI } from '../sidecars/pet/lib/lines.mjs';
 import { agentsValue, compactTokens, parseCall, SessionStats, sessionRows, summarizeCalls } from '../sidecars/pet/lib/stats.mjs';
 
 // The shape GetCascadeTrajectoryGeneratorMetadata returns, minus the prompts it repeats per call.
-const entry = ({ model = 'Gemini 4 Hydrogen (High)', output = 100, ttft = '2.5s', stream = '0.2s', used = 200000, max = 512000 } = {}) => ({
-  stepIndices: [1],
+const entry = ({
+  model = 'Gemini 4 Hydrogen (High)', output = 100, ttft = '2.5s', stream = '0.2s',
+  used = 200000, max = 512000, stepIndices = [1], checkpointIndex, breakdown,
+} = {}) => ({
+  stepIndices,
   chatModel: {
     modelDisplayName: model, timeToFirstToken: ttft, streamingDuration: stream, systemPrompt: 'x'.repeat(50),
     usage: { inputTokens: '3000', outputTokens: String(output), cacheReadTokens: '190000' },
-    chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: used, maxContextTokens: max } },
+    chatStartMetadata: {
+      ...(checkpointIndex != null ? { checkpointIndex } : {}),
+      contextWindowMetadata: {
+        estimatedTokensUsed: used, maxContextTokens: max,
+        ...(breakdown ? { tokenBreakdown: { groups: breakdown } } : {}),
+      },
+    },
   },
 });
 
 test('a model call is read down to a few numbers', () => {
   assert.deepEqual(parseCall(entry({ output: 1369, ttft: '7.472507200s', stream: '5.412256400s', used: 239050 })), {
-    model: 'Gemini 4 Hydrogen (High)', output: 1369, ttft: 7.4725072, stream: 5.4122564, contextUsed: 239050, contextMax: 512000,
+    model: 'Gemini 4 Hydrogen (High)', output: 1369, ttft: 7.4725072, stream: 5.4122564,
+    contextUsed: 239050, contextMax: 512000, checkpointIndex: null, lastStep: 1, fixedTokens: null,
   });
+  const withBreakdown = parseCall(entry({
+    checkpointIndex: 1, stepIndices: [10, 12],
+    breakdown: [
+      { type: 'TOKEN_TYPE_SYSTEM_PROMPT', numTokens: 12000 },
+      { type: 'TOKEN_TYPE_TOOLS', numTokens: 18000 },
+      { type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 209050 },
+    ],
+  }));
+  assert.equal(withBreakdown.checkpointIndex, 1);
+  assert.equal(withBreakdown.lastStep, 12);
+  assert.equal(withBreakdown.fixedTokens, 30000);
   assert.equal(parseCall({ stepIndices: [3] }), null, 'entries without a chat model are skipped');
   const sparse = parseCall({ chatModel: {} });
   assert.equal(sparse.ttft, null);
@@ -133,4 +154,92 @@ test('the agents row says how long the longest turn has run', () => {
   assert.equal(agentsValue({ running: 1, subagents: 0, longestRunMs: 30000 }, strings), '1 running');
   assert.equal(agentsValue({ running: 1, subagents: 0, longestRunMs: 4 * 60000 }, strings), '1 running · 4m');
   assert.equal(agentsValue({ running: 0, subagents: 0, longestRunMs: 0 }, strings), strings.hud_idle);
+});
+
+test('a compaction newer than the last model call replaces stale context with a post-compaction estimate', () => {
+  const calls = [parseCall(entry({
+    used: 310000, max: 512000, stepIndices: [40], checkpointIndex: 0,
+    breakdown: [
+      { type: 'TOKEN_TYPE_SYSTEM_PROMPT', numTokens: 15000 },
+      { type: 'TOKEN_TYPE_TOOLS', numTokens: 17000 },
+      { type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 278000 },
+    ],
+  }))];
+  const afterCompact = summarizeCalls(calls, {
+    compaction: { stepIndex: 42, checkpointIndex: 1, summaryTokens: 10000, postTokens: 500 },
+  });
+  assert.equal(afterCompact.contextUsed, 42500);
+  assert.equal(afterCompact.contextMax, 512000, 'the limit stays what the app reports for the call');
+  assert.equal(afterCompact.contextEstimated, true);
+  const rows = sessionRows(afterCompact, { turnSteps: 0 }, UI.en);
+  assert.equal(rows[1].value, '~43k / 512k');
+
+  // Once a later model call covers that checkpoint, the exact reading takes over again.
+  calls.push(parseCall(entry({ used: 48000, max: 512000, stepIndices: [44], checkpointIndex: 1 })));
+  const measured = summarizeCalls(calls, {
+    compaction: { stepIndex: 42, checkpointIndex: 1, summaryTokens: 10000, postTokens: 500 },
+  });
+  assert.equal(measured.contextUsed, 48000);
+  assert.equal(measured.contextEstimated, false);
+});
+
+test('SessionStats detects an already-compacted idle conversation', async () => {
+  const calls = [];
+  const ls = {
+    call: async (method, body) => {
+      calls.push(method);
+      if (method === 'GetCascadeTrajectoryGeneratorMetadata') {
+        if (body.generatorMetadataOffset > 0) return { generatorMetadata: [] };
+        return {
+          generatorMetadata: [entry({
+            used: 320000, max: 512000, stepIndices: [10], checkpointIndex: 0,
+            breakdown: [
+              { type: 'TOKEN_TYPE_SYSTEM_PROMPT', numTokens: 20000 },
+              { type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 300000 },
+            ],
+          })],
+        };
+      }
+      if (method === 'GetCascadeTrajectorySteps') {
+        return {
+          steps: [
+            { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', stepIndex: 10 },
+            { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', stepIndex: 11, userInput: { userResponse: '/compact' } },
+            {
+              type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'CORTEX_STEP_STATUS_DONE', stepIndex: 12,
+              checkpoint: { checkpointIndex: 1, sessionSummary: 'x'.repeat(4000) },
+              metadata: { retryInfos: [{ usage: { responseOutputTokens: '8000' } }] },
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  const stats = new SessionStats({ ls, checkCompaction: true });
+  const summary = await stats.refresh({ id: 'idle-compacted', steps: 13 });
+  assert.equal(summary.contextUsed, 28000);
+  assert.equal(summary.contextMax, 512000);
+  assert.equal(summary.contextEstimated, true);
+  assert.ok(calls.includes('GetCascadeTrajectorySteps'));
+});
+
+test('SessionStats trusts the monitor when it saw no pending compaction', async () => {
+  const calls = [];
+  const ls = {
+    call: async (method, body) => {
+      calls.push(method);
+      if (method === 'GetCascadeTrajectoryGeneratorMetadata') {
+        if (body.generatorMetadataOffset > 0) return { generatorMetadata: [] };
+        return { generatorMetadata: [entry({ used: 50000, max: 512000, stepIndices: [10] })] };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  const stats = new SessionStats({ ls, checkCompaction: true });
+  // Trailing tool steps after the last model call, the case that used to fetch the tail every refresh.
+  const summary = await stats.refresh({ id: 'busy', steps: 20, compaction: null });
+  assert.equal(summary.contextUsed, 50000);
+  assert.equal(summary.contextEstimated, false);
+  assert.ok(!calls.includes('GetCascadeTrajectorySteps'));
 });

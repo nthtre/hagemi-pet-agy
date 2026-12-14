@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ambientTriggers, CHATTINESS, chooseState, classifyTurnEnd, festival, isLate, modelFamily, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
+import { ambientTriggers, CHATTINESS, chooseState, classifyTurnEnd, festival, isLate, modelFamily, progressCadence, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
 
 const facts = extra => ({ running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, ...extra });
 const ok = { mood: 'ok' };
@@ -79,6 +79,19 @@ test('ambient nudges', () => {
   assert.ok(ambientTriggers({ now: noon, active: true, activeSinceMs: 3 * 3600000, lastRemarkAgoMs: 0, idleMs: 0 }).includes('long_session'));
   assert.ok(ambientTriggers({ now: noon, active: false, activeSinceMs: 0, lastRemarkAgoMs: 30 * 60000, idleMs: 0 }).includes('idle_ponder'));
   assert.deepEqual(ambientTriggers({ now: noon, active: false, activeSinceMs: 0, lastRemarkAgoMs: 40 * 60000, idleMs: 20 * 60000 }), [], 'nobody home, nothing to say');
+  assert.ok(ambientTriggers({ now: noon, active: false, activeSinceMs: 0, lastRemarkAgoMs: 5 * 60000, idleMs: 0, chattiness: 'chatty' }).includes('idle_ponder'));
+  assert.deepEqual(ambientTriggers({ now: noon, active: false, activeSinceMs: 0, lastRemarkAgoMs: 5 * 60000, idleMs: 0, chattiness: 'normal' }), []);
+});
+
+test('mid-turn progress trigger and cadence adapt to chattiness and aggressive AI intervals', () => {
+  assert.equal(REACTIONS.turn_progress.ai, true);
+  assert.equal(REACTIONS.turn_progress.adaptive, true);
+  assert.ok(CHATTINESS.chatty.cooldownScale < CHATTINESS.normal.cooldownScale);
+  assert.equal(progressCadence('quiet', { enabled: true, minIntervalMin: 0.25 }), null);
+  assert.deepEqual(progressCadence('chatty', { enabled: true, minIntervalMin: 0.25 }), { sec: 15, minGapSec: 15, tools: 1 });
+  assert.deepEqual(progressCadence('normal', { enabled: true, minIntervalMin: 0.25 }), { sec: 15, minGapSec: 15, tools: 1 });
+  assert.deepEqual(progressCadence('chatty', { enabled: true, minIntervalMin: 0.5 }), { sec: 30, minGapSec: 20, tools: 3 });
+  assert.deepEqual(progressCadence('normal', { enabled: false, minIntervalMin: 0.25 }), { sec: 180, minGapSec: 20, tools: 8 });
 });
 
 test('every reaction names a real salience', () => {

@@ -20,25 +20,27 @@ export function chooseState(facts, quota, { resetSoon = false, sleepAfterMs = 10
 
 // How she acts each moment out. salience: 0-1, how much it deserves a remark.
 // ai: worth spending tokens on. urgent: skips the bubble rate limit. cooldownMin: per trigger.
+// adaptive: active turn triggers whose cooldown scales down to ai.minIntervalMin when AI is on.
 export const REACTIONS = {
-  turn_start: { salience: 0.12, cooldownMin: 4, react: { state: 'listening', ms: 1500, gesture: 'gasp' } },
-  turn_done: { salience: 0.34, cooldownMin: 3, ai: true, react: { state: 'happy', ms: 2600, gesture: 'hop', burst: 'sparkles' } },
-  turn_done_big: { salience: 0.72, cooldownMin: 2, ai: true, react: { state: 'proud', ms: 3800, gesture: 'spin', burst: 'confetti' } },
-  turn_error: { salience: 0.78, cooldownMin: 2, ai: true, react: { state: 'oops', ms: 3600, gesture: 'shiver', burst: 'sweat' } },
+  turn_start: { salience: 0.12, cooldownMin: 3, ai: true, adaptive: true, react: { state: 'listening', ms: 1500, gesture: 'gasp' } },
+  turn_progress: { salience: 0.34, cooldownMin: 2.5, ai: true, adaptive: true, react: { gesture: 'earFlick' } },
+  turn_done: { salience: 0.34, cooldownMin: 2, ai: true, adaptive: true, react: { state: 'happy', ms: 2600, gesture: 'hop', burst: 'sparkles' } },
+  turn_done_big: { salience: 0.72, cooldownMin: 1.5, ai: true, adaptive: true, react: { state: 'proud', ms: 3800, gesture: 'spin', burst: 'confetti' } },
+  turn_error: { salience: 0.78, cooldownMin: 1.5, ai: true, adaptive: true, react: { state: 'oops', ms: 3600, gesture: 'shiver', burst: 'sweat' } },
   turn_canceled: { salience: 0.3, cooldownMin: 5, react: { state: 'oops', ms: 1800, gesture: 'recoil' } },
-  turn_maxed: { salience: 0.55, cooldownMin: 10, ai: true, react: { state: 'oops', ms: 2600, gesture: 'flop' } },
-  step_error: { salience: 0.2, cooldownMin: 6, react: { state: 'oops', ms: 1200, gesture: 'shiver' } },
-  long_run: { salience: 0.5, cooldownMin: 25, ai: true, react: { gesture: 'lookAround' } },
-  waiting: { salience: 0.62, cooldownMin: 3, urgent: true, react: { gesture: 'hop' } },
-  subagent_start: { salience: 0.42, cooldownMin: 8, ai: true, react: { state: 'delegating', ms: 2400, gesture: 'hop', burst: 'sparkles' } },
-  subagent_many: { salience: 0.62, cooldownMin: 12, ai: true, react: { state: 'proud', ms: 2600, gesture: 'bounce', burst: 'sparkles' } },
+  turn_maxed: { salience: 0.55, cooldownMin: 8, ai: true, react: { state: 'oops', ms: 2600, gesture: 'flop' } },
+  step_error: { salience: 0.22, cooldownMin: 4, ai: true, adaptive: true, react: { state: 'oops', ms: 1200, gesture: 'shiver' } },
+  long_run: { salience: 0.5, cooldownMin: 10, ai: true, react: { gesture: 'lookAround' } },
+  waiting: { salience: 0.62, cooldownMin: 2, urgent: true, ai: true, adaptive: true, react: { gesture: 'hop' } },
+  subagent_start: { salience: 0.42, cooldownMin: 5, ai: true, adaptive: true, react: { state: 'delegating', ms: 2400, gesture: 'hop', burst: 'sparkles' } },
+  subagent_many: { salience: 0.62, cooldownMin: 8, ai: true, react: { state: 'proud', ms: 2600, gesture: 'bounce', burst: 'sparkles' } },
   subagent_done: { salience: 0.25, cooldownMin: 8, react: { gesture: 'nod' } },
-  busy: { salience: 0.34, cooldownMin: 20, ai: true, react: { gesture: 'earFlick' } },
-  swamped: { salience: 0.6, cooldownMin: 15, ai: true, react: { gesture: 'shiver', burst: 'sweat' } },
+  busy: { salience: 0.34, cooldownMin: 15, ai: true, react: { gesture: 'earFlick' } },
+  swamped: { salience: 0.6, cooldownMin: 12, ai: true, react: { gesture: 'shiver', burst: 'sweat' } },
   context_big: { salience: 0.5, cooldownMin: 45, ai: true, react: { state: 'oops', ms: 2000, gesture: 'flop' } },
   // She hops on the suitcase for the whole squeeze, even when a tool call or the end of the turn follows at once.
-  compact: { salience: 0.55, cooldownMin: 3, urgent: true, react: { state: 'compacting', ms: 5500, gesture: 'squish' } },
-  drawing: { salience: 0.45, cooldownMin: 15, ai: true, react: { gesture: 'tailSwish', burst: 'sparkles' } },
+  compact: { salience: 0.55, cooldownMin: 3, urgent: true, ai: true, react: { state: 'compacting', ms: 5500, gesture: 'squish' } },
+  drawing: { salience: 0.45, cooldownMin: 12, ai: true, react: { gesture: 'tailSwish', burst: 'sparkles' } },
   model_rival_claude: { salience: 0.55, cooldownMin: 180, ai: true, react: { state: 'puffed', ms: 3000, gesture: 'shake' } },
   model_rival_gpt: { salience: 0.55, cooldownMin: 180, ai: true, react: { state: 'puffed', ms: 3000, gesture: 'shake' } },
   model_back: { salience: 0.5, cooldownMin: 60, ai: true, react: { state: 'happy', ms: 2600, gesture: 'bounce', burst: 'hearts' } },
@@ -51,7 +53,7 @@ export const REACTIONS = {
   long_session: { salience: 0.46, cooldownMin: 120, ai: true, react: { state: 'stretch', ms: 2800 } },
   friday: { salience: 0.46, cooldownMin: 1440, ai: true, react: { gesture: 'hop' } },
   wake: { salience: 0.2, cooldownMin: 20, react: { state: 'yawn', ms: 2400 } },
-  idle_ponder: { salience: 0.36, cooldownMin: 25, ai: true, react: { gesture: 'lookAround' } },
+  idle_ponder: { salience: 0.36, cooldownMin: 16, ai: true, react: { gesture: 'lookAround' } },
   greet: { salience: 1, cooldownMin: 0, urgent: true, react: { gesture: 'hop', burst: 'sparkles' } },
   poke: { salience: 0.9, cooldownMin: 0.05, urgent: true },
   annoyed: { salience: 0.9, cooldownMin: 0.1, urgent: true },
@@ -65,9 +67,9 @@ export const REACTIONS = {
 };
 
 export const CHATTINESS = {
-  quiet: { gapSec: 300, floor: 0.6, aiFloor: 0.7 },
-  normal: { gapSec: 60, floor: 0.3, aiFloor: 0.33 },
-  chatty: { gapSec: 30, floor: 0.12, aiFloor: 0.2 },
+  quiet: { gapSec: 300, floor: 0.6, aiFloor: 0.7, cooldownScale: 1.5, idlePonderMin: 45, progressTools: 0, progressSec: 0 },
+  normal: { gapSec: 60, floor: 0.3, aiFloor: 0.33, cooldownScale: 1, idlePonderMin: 25, progressTools: 8, progressSec: 180 },
+  chatty: { gapSec: 20, floor: 0.12, aiFloor: 0.12, cooldownScale: 0.25, idlePonderMin: 4, progressTools: 4, progressSec: 45 },
 };
 
 // Turns a finished turn into the moment it deserves.
@@ -119,12 +121,24 @@ export function modelFamily(label = '') {
   return 'other';
 }
 
+// How often she checks in mid-turn: adapts down when the user sets an aggressive AI interval.
+export function progressCadence(chattiness = 'normal', ai = {}) {
+  const talkMode = CHATTINESS[chattiness] || CHATTINESS.normal;
+  if (!talkMode.progressSec) return null;
+  const intervalSec = ai?.enabled && Number.isFinite(ai.minIntervalMin) ? ai.minIntervalMin * 60 : Infinity;
+  const sec = Math.max(10, Math.min(talkMode.progressSec, intervalSec));
+  const minGapSec = Math.min(20, sec);
+  const tools = Math.max(1, Math.round(talkMode.progressTools * (sec / talkMode.progressSec)));
+  return { sec, minGapSec, tools };
+}
+
 // Time-based nudges: returns triggers that have newly become true.
-export function ambientTriggers({ now, activeSinceMs, active, lastRemarkAgoMs, idleMs }) {
+export function ambientTriggers({ now, activeSinceMs, active, lastRemarkAgoMs, idleMs, chattiness = 'normal' }) {
   const date = new Date(now), triggers = [];
+  const talkMode = CHATTINESS[chattiness] || CHATTINESS.normal;
   if (active && isLate(date)) triggers.push('late_night');
   if (active && activeSinceMs >= 2 * HOUR) triggers.push('long_session');
   if (active && date.getDay() === 5 && date.getHours() >= 17) triggers.push('friday');
-  if (lastRemarkAgoMs >= 25 * MINUTE && idleMs < 10 * MINUTE) triggers.push('idle_ponder');
+  if (lastRemarkAgoMs >= (talkMode.idlePonderMin ?? 25) * MINUTE && idleMs < 10 * MINUTE) triggers.push('idle_ponder');
   return triggers;
 }

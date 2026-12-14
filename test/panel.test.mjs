@@ -3,8 +3,10 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
-import { PanelServer, panelPage } from '../sidecars/pet/lib/panel.mjs';
+import { UI } from '../sidecars/pet/lib/lines.mjs';
+import { elsewhereMessage, PanelServer, panelPage } from '../sidecars/pet/lib/panel.mjs';
 import { readArt, rendererSource } from '../sidecars/pet/lib/renderer-source.mjs';
 
 const TOKEN = 'secret-token-123';
@@ -160,4 +162,161 @@ test('the page shows a card with actions while she floats on the desktop', () =>
   const page = panelPage();
   assert.match(page, /id="card"/);
   assert.match(page, /type: ?'desktop'/);
+});
+
+test('the pane reports its conversation as it comes into view', () => {
+  const page = panelPage();
+  assert.match(page, /IntersectionObserver/);
+  assert.match(page, /type: ?'focus'/);
+});
+
+test('dropping a client tells the owner once', async () => {
+  const dropped = [];
+  const { server, post } = await serve({ onDrop: client => dropped.push(client.id) });
+  try {
+    await post('/send', { client: CLIENT, message: { type: 'focus', conversationId: 'c', visible: true } });
+    const client = server.clients.get(CLIENT);
+    server.drop(client);
+    server.drop(client);
+    assert.deepEqual(dropped, [CLIENT]);
+  } finally { await server.stop(); }
+});
+
+test('a stale pane dropped while suspended is told to reload when it resumes polling', async () => {
+  let now = 0;
+  const { server, post, received } = await serve({ now: () => now, dropAfterMs: 1000 });
+  try {
+    await post('/send', { client: CLIENT, message: { type: 'ready' } });
+    const client = received[0].client;
+    server.post(client, elsewhereMessage('desktop', UI.zhs));
+    const first = await (await post('/events', { client: CLIENT, cursor: 0 })).json();
+    assert.equal(first.messages.length, 1);
+    const cursor = first.messages[0].seq;
+
+    now += 5000;
+    server.dropStale();
+    assert.equal(server.count, 0);
+
+    // Resuming with a non-zero cursor from before the drop triggers a reload rather than losing future updates.
+    const resumed = await (await post('/events', { client: CLIENT, cursor })).json();
+    assert.deepEqual(resumed.messages.map(item => item.message.t), ['reload']);
+    assert.equal(server.count, 0);
+  } finally { await server.stop(); }
+});
+
+test('elsewhereMessage builds localized cards for desktop mode and plain notes for window mode', () => {
+  const en = elsewhereMessage('desktop', UI.en);
+  assert.equal(en.t, 'elsewhere');
+  assert.equal(en.where, 'desktop');
+  assert.equal(en.card.title, UI.en.pane_desktop_title);
+  assert.equal(en.card.text, UI.en.pane_desktop_text);
+  assert.deepEqual(en.card.actions.map(a => a.label), [UI.en.pane_chat, UI.en.pane_settings, UI.en.pane_back]);
+
+  const zhs = elsewhereMessage('desktop', UI.zhs);
+  assert.equal(zhs.card.title, UI.zhs.pane_desktop_title);
+  assert.deepEqual(zhs.card.actions.map(a => a.label), [UI.zhs.pane_chat, UI.zhs.pane_settings, UI.zhs.pane_back]);
+
+  const win = elsewhereMessage('window', UI.en);
+  assert.equal(win.card, null);
+  assert.equal(win.text, UI.en.panel_elsewhere);
+});
+
+test('the away card updates its language in place when a new elsewhere message arrives', async () => {
+  const script = panelPage().match(/<script>([\s\S]*)<\/script>/)?.[1];
+  assert.ok(script);
+
+  const makeEl = tag => {
+    const classes = new Set();
+    const el = {
+      tag, textContent: '', src: '', className: '', children: [], listeners: new Map(),
+      classList: {
+        add: c => classes.add(c),
+        remove: c => classes.delete(c),
+        toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
+        contains: c => classes.has(c),
+      },
+      replaceChildren(...items) { el.children = [...items]; },
+      appendChild(child) { el.children.push(child); return child; },
+      addEventListener(type, fn) { el.listeners.set(type, fn); },
+      querySelector(sel) { return el._parts?.[sel] || null; },
+    };
+    return el;
+  };
+  const note = makeEl('div'), card = makeEl('div');
+  const title = makeEl('b'), text = makeEl('p'), actions = makeEl('div'), petImg = makeEl('img');
+  card._parts = { b: title, p: text, '.actions': actions, '.pet': petImg };
+
+  let seq = 0, artFetches = 0, disposed = 0;
+  const pendingPolls = [];
+  const nextPoll = () => new Promise(resolve => pendingPolls.push(resolve));
+  const pushBatch = msgs => {
+    const resolve = pendingPolls.shift();
+    if (resolve) resolve({ ok: true, json: async () => ({ instance: 'i1', messages: msgs.map(message => ({ seq: ++seq, message })) }) });
+  };
+
+  let petScript = null;
+  const head = {
+    appendChild(node) {
+      if (node.src?.startsWith('/pet.js')) petScript = node;
+      return node;
+    },
+  };
+  const context = {
+    URLSearchParams,
+    location: { search: '?token=t', reload() {} },
+    crypto: { randomUUID: () => 'client-test-1' },
+    document: {
+      hidden: false, documentElement: { style: { setProperty() {} } }, head,
+      getElementById: id => (id === 'note' ? note : id === 'card' ? card : null),
+      createElement: tag => makeEl(tag),
+      addEventListener() {},
+    },
+    window: {
+      __hagemiPet: { receive() {}, dispose() { disposed++; } },
+      addEventListener() {},
+      parent: {},
+    },
+    sessionStorage: { getItem: () => null, setItem() {} },
+    innerWidth: 400, innerHeight: 600,
+    setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout,
+    fetch: async url => {
+      if (url.startsWith('/art')) { artFetches++; return { ok: true, text: async () => 'AQ==' }; }
+      if (url.startsWith('/events')) return nextPoll();
+      return { ok: true, json: async () => ({}) };
+    },
+  };
+  context.window.window = context.window;
+  vm.runInNewContext(script, context);
+  assert.ok(petScript?.onload);
+
+  const pollPromise = petScript.onload();
+  await new Promise(r => setImmediate(r));
+
+  pushBatch([elsewhereMessage('desktop', UI.zhs)]);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(disposed, 1);
+  assert.equal(card.classList.contains('show'), true);
+  assert.equal(title.textContent, UI.zhs.pane_desktop_title);
+  assert.deepEqual(actions.children.map(b => b.textContent), [UI.zhs.pane_chat, UI.zhs.pane_settings, UI.zhs.pane_back]);
+  assert.equal(artFetches, 1);
+
+  pushBatch([elsewhereMessage('desktop', UI.en)]);
+  await new Promise(r => setImmediate(r));
+  assert.equal(card.classList.contains('show'), true);
+  assert.equal(note.classList.contains('show'), false);
+  assert.equal(title.textContent, UI.en.pane_desktop_title);
+  assert.equal(text.textContent, UI.en.pane_desktop_text);
+  assert.deepEqual(actions.children.map(b => b.textContent), [UI.en.pane_chat, UI.en.pane_settings, UI.en.pane_back]);
+  assert.equal(artFetches, 1, 'updating the card language reuses the loaded sprite');
+
+  pushBatch([elsewhereMessage('window', UI.en)]);
+  await new Promise(r => setImmediate(r));
+  assert.equal(card.classList.contains('show'), false, 'switching to window mode hides the desktop card');
+  assert.equal(note.classList.contains('show'), true);
+  assert.equal(note.textContent, UI.en.panel_elsewhere);
+
+  // End the poll loop cleanly via reload.
+  pushBatch([{ t: 'reload' }]);
+  await pollPromise;
 });

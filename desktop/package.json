@@ -1,7 +1,7 @@
 {
   "name": "hagemi-desktop",
   "productName": "Hagemi",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Hagemi's floating desktop window. Started by the sidecar; Electron is downloaded on demand outside the plugin folder.",
   "private": true,
   "type": "module",

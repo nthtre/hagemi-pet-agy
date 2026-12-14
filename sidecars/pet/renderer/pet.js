@@ -47,6 +47,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const bubble = make('div', 'bubble');
   const bubbleMark = make('span', 'mark', bubble);
   const bubbleText = make('span', 'text', bubble);
+  const bubbleReply = button('bubble-reply', bubble, '💬', event => {
+    event.stopPropagation();
+    const id = speech?.remarkId;
+    closeBubble();
+    if (id) followUpRemark(id);
+    else openChat('remarks');
+  });
   const hud = make('div', 'hud');
   const chat = make('div', 'chat');
   chat.setAttribute('role', 'dialog');
@@ -54,6 +61,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
   menu.setAttribute('role', 'menu');
   const panel = make('div', 'panel');
   panel.setAttribute('role', 'dialog');
+  const balancePanel = make('div', 'balance-panel');
+  balancePanel.setAttribute('role', 'dialog');
 
   let leaving = 0, running = true;
   const rig = HAGEMI.createRig(glCanvas, () => { if (running) { dispose(); send({ type: 'remount' }); } });
@@ -61,10 +70,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const fx = HAGEMI.createFx(backCanvas, frontCanvas);
   const animator = HAGEMI.createAnimator(fx);
 
-  let settings = { language: 'en', size: 'm', hidden: false, muted: false, animation: 'balanced', followCursor: true, quotaHoverDelayMs: 650, position: null };
+  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, quotaHoverDelayMs: 650, position: null };
   let ui = {};
   let updateState = { phase: 'idle' }, updateCard = null;
   let desktopState = { supported: false }, deskCard = null;
+  let balanceState = { loading: false, rows: [], updatedAt: 0 };
+  let sizeSlider = null, sizePxText = null, bubbleSlider = null, bubbleValText = null;
+  let menuSizeSlider = null, menuSizeVal = null, menuBubbleSlider = null, menuBubbleVal = null;
+  let sizeWheelTimer = 0;
   let hudRows = [];
   let scale = 0, pixelRatio = 0, screenRatio = 0, spriteW = 0, spriteH = 0;
   let x = 0, y = 0, vx = 0, vy = 0;
@@ -168,8 +181,35 @@ HAGEMI.boot = async function boot(send, options = {}) {
     bitmap.close();
   }
 
+  function currentHeightPx() {
+    const custom = Number(settings.customSizePx);
+    if (Number.isFinite(custom) && custom >= 80 && custom <= 500) return Math.round(custom);
+    return SIZES[settings.size] || SIZES.m;
+  }
+
+  function pctFromHeight(px = currentHeightPx()) {
+    return clamp(Math.round((px / SIZES.m) * 100), 40, 220);
+  }
+
+  function setRangeFill(input) {
+    if (!input) return;
+    const min = Number(input.min) || 0, max = Number(input.max) || 100, val = Number(input.value) || min;
+    const pct = clamp(((val - min) / Math.max(1, max - min)) * 100, 0, 100);
+    input.style.setProperty('--pct', `${pct}%`);
+  }
+
+  function applyBubbleScale() {
+    const pct = clamp(Math.round(Number(settings.bubbleScale) || 100), 60, 180);
+    bubble.style.setProperty('--bubble-scale', String(pct / 100));
+    for (const [el, label] of [[bubbleSlider, bubbleValText], [menuBubbleSlider, menuBubbleVal]]) {
+      if (el) { el.value = String(pct); setRangeFill(el); }
+      if (label) label.textContent = `${pct}%`;
+    }
+    if (speech) placeBubble();
+  }
+
   function applySize() {
-    const height = SIZES[settings.size] || SIZES.m;
+    const height = currentHeightPx();
     scale = height / STAGE.h;
     screenRatio = window.devicePixelRatio || 1;
     pixelRatio = Math.min(2, screenRatio);
@@ -187,7 +227,44 @@ HAGEMI.boot = async function boot(send, options = {}) {
     rig.resize(pixelW, pixelH);
     fx.resize(pixelW, pixelH);
     keepInBounds();
+    const pct = pctFromHeight(height);
+    for (const [el, label] of [[sizeSlider, sizePxText], [menuSizeSlider, menuSizeVal]]) {
+      if (el) { el.value = String(pct); setRangeFill(el); }
+      if (label) label.textContent = `${pct}%`;
+    }
   }
+
+  function createSliderBlock(parent, { label, min, max, step, value, onInput, onCommit, onReset }) {
+    const block = make('div', 'slider-block', parent);
+    const rowHead = make('div', 'slider-head', block);
+    make('span', 'slider-label', rowHead).textContent = label;
+    const valEl = make('span', 'slider-val', rowHead);
+    valEl.textContent = `${value}%`;
+    const resetBtn = make('button', 'slider-default', rowHead);
+    resetBtn.type = 'button';
+    resetBtn.textContent = ui.size_default || 'Default';
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.className = 'slider-track';
+    range.setAttribute('aria-label', label);
+    range.min = String(min);
+    range.max = String(max);
+    range.step = String(step);
+    range.value = String(value);
+    setRangeFill(range);
+    range.addEventListener('input', () => {
+      const nextVal = Number(range.value);
+      valEl.textContent = `${nextVal}%`;
+      setRangeFill(range);
+      onInput(nextVal);
+    });
+    range.addEventListener('change', () => onCommit(Number(range.value)));
+    resetBtn.addEventListener('click', onReset);
+    block.appendChild(range);
+    return { range, valEl };
+  }
+
+
 
   const viewW = () => window.innerWidth, viewH = () => window.innerHeight;
   function keepInBounds() {
@@ -222,7 +299,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function placeBubble() {
     const width = bubble.offsetWidth, height = bubble.offsetHeight;
     const headX = docked === 'left' ? x + spriteW * 0.26 : docked === 'right' ? x - spriteW * 0.26 : x, top = y - spriteH * 0.52;
-    let left = clamp(headX - width / 2, 8, viewW() - width - 8), topPx = top - height - 4, side = 'above';
+    let left = clamp(headX - width / 2, 8, Math.max(8, viewW() - width - 8)), topPx = top - height - 4, side = 'above';
     if (topPx < 6) {
       const roomRight = viewW() - (x + spriteW * 0.5);
       if (roomRight > width + 12) { left = x + spriteW * 0.46; side = 'right'; } else { left = Math.max(8, x - spriteW * 0.46 - width); side = 'left'; }
@@ -237,6 +314,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     speech = { ...item, chars: Array.from(item.text), shown: 0, clock: 0, step: cjk ? 0.042 : 0.019, finished: 0, hold: item.ms || clamp(1900 + item.text.length * (cjk ? 110 : 48), 2900, 9500) };
     bubbleText.textContent = '';
     bubbleMark.textContent = item.ai ? '✦' : '';
+    bubble.dataset.ai = String(!!(item.ai && item.remarkId));
+    bubbleReply.title = t('remarks_bubble_reply', 'Reply in chat');
+    bubbleReply.setAttribute('aria-label', bubbleReply.title);
     bubble.classList.add('show');
     placeBubble();
     const mood = HAGEMI.MOODS[item.mood];
@@ -308,7 +388,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
   let hoverTimer = 0;
   const menuOpen = () => menu.classList.contains('show'), panelOpen = () => panel.classList.contains('show'), chatOpen = () => chat.classList.contains('show');
-  function showHud() { if (hudRows.length && !dragging && !menuOpen() && !panelOpen()) { renderHud(); hud.classList.add('show'); placeHud(); animator.setMood({ showStash: true }); } }
+  function showHud() { if (hudRows.length && !dragging && !menuOpen() && !panelOpen() && !balancePanel.classList.contains('show')) { renderHud(); hud.classList.add('show'); placeHud(); animator.setMood({ showStash: true }); } }
   function hideHud() { hud.classList.remove('show'); animator.setMood({ showStash: false }); }
 
   // ---- Menu -----------------------------------------------------------------------------
@@ -320,7 +400,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (desktopState.installed) return { icon: '🪟', label: t('menu_float', 'Float on the desktop'), run: () => send({ type: 'desktop', action: 'resume' }) };
     return { icon: '🪟', label: `${t('menu_float', 'Float on the desktop')}…`, run: () => openPanel('desktop') };
   }
+  let menuAt = null;
   function openMenu(px, py) {
+    menuAt = { x: px, y: py };
     // The status panel would open behind the menu once the hover delay ran out.
     clearTimeout(hoverTimer);
     hideHud();
@@ -333,21 +415,44 @@ HAGEMI.boot = async function boot(send, options = {}) {
       entry.appendChild(document.createTextNode(label));
       if (checked) make('span', 'check', entry).textContent = '✓';
     };
-    const segments = (icon, choices, chosen, pick) => {
-      const row = make('div', 'seg', menu);
-      make('span', 'icon', row).textContent = icon;
-      for (const [key, label] of choices) {
-        const choice = button('', row, label, () => { pick(key); openMenu(px, py); });
-        choice.setAttribute('aria-pressed', String(key === chosen));
-      }
-    };
     const divider = () => make('div', 'divider', menu);
-    item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat(), { lead: true });
+    item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat('chat'), { lead: true });
     item('🗨️', t('talk', 'Say something'), () => send({ type: 'talk' }));
     item('🤚', t('pat', 'Pat her head'), () => petted());
+    item('💰', t('check_balance', 'Check quota & balance…'), () => openBalancePanel(true));
     divider();
-    segments('🌐', [['en', 'EN'], ['zhs', '中文'], ['auto', t('language_auto_short', 'Auto')]], settings.language, value => patch({ language: value }));
-    segments('📏', [['s', t('size_s', 'Small')], ['m', t('size_m', 'Medium')], ['l', t('size_l', 'Large')]], settings.size, value => patch({ size: value }));
+    const menuSliders = make('div', 'menu-sliders', menu);
+    const mPet = createSliderBlock(menuSliders, {
+      label: ui.pet_size || 'Pet size',
+      min: 40,
+      max: 220,
+      step: 5,
+      value: pctFromHeight(),
+      onInput: pct => {
+        settings.size = 'm';
+        settings.customSizePx = pct === 100 ? 0 : Math.round((pct / 100) * SIZES.m);
+        applySize();
+      },
+      onCommit: pct => patch({ size: 'm', customSizePx: pct === 100 ? 0 : Math.round((pct / 100) * SIZES.m) }),
+      onReset: () => patch({ size: 'm', customSizePx: 0 }),
+    });
+    menuSizeSlider = mPet.range;
+    menuSizeVal = mPet.valEl;
+    const mBubble = createSliderBlock(menuSliders, {
+      label: ui.bubble_size || 'Bubble size',
+      min: 60,
+      max: 180,
+      step: 5,
+      value: clamp(Math.round(Number(settings.bubbleScale) || 100), 60, 180),
+      onInput: pct => {
+        settings.bubbleScale = pct;
+        applyBubbleScale();
+      },
+      onCommit: pct => patch({ bubbleScale: pct }),
+      onReset: () => patch({ bubbleScale: 100 }),
+    });
+    menuBubbleSlider = mBubble.range;
+    menuBubbleVal = mBubble.valEl;
     divider();
     const float = floatAction();
     if (float) item(float.icon, float.label, float.run);
@@ -368,15 +473,88 @@ HAGEMI.boot = async function boot(send, options = {}) {
     menu.style.transform = `translate3d(${clamp(px, 6, viewW() - width - 6)}px, ${clamp(py, 6, viewH() - height - 6)}px, 0)`;
     syncDesktop();
   }
-  function closeMenu() { if (menuOpen()) { menu.classList.remove('show'); syncDesktop(); } }
+  function closeMenu() { menuAt = null; menuSizeSlider = menuSizeVal = menuBubbleSlider = menuBubbleVal = null; if (menuOpen()) { menu.classList.remove('show'); syncDesktop(); } }
+  function renderBalancePanel() {
+    if (!balancePanel.classList.contains('show')) return;
+    balancePanel.replaceChildren();
+    const head = make('div', 'panel-head', balancePanel);
+    make('b', '', head).textContent = ui.balance_title || 'Quota & Balance';
+    const close = make('button', 'panel-close', head);
+    close.type = 'button';
+    close.setAttribute('aria-label', ui.close || 'Close');
+    close.textContent = '×';
+    close.addEventListener('click', closeBalancePanel);
+
+    const list = make('div', 'balance-list', balancePanel);
+    const rows = balanceState.rows;
+    if (!rows.length) {
+      make('div', 'panel-note', list).textContent = balanceState.loading ? (ui.balance_refreshing || 'Checking…') : (ui.balance_empty || 'No data yet.');
+    } else {
+      for (const row of rows) {
+        if (row.kind === 'head') {
+          make('div', 'balance-group', list).textContent = row.label;
+          continue;
+        }
+        const line = make('div', 'balance-row', list);
+        make('span', 'label', line).textContent = row.label;
+        if (row.level != null) {
+          const meter = make('span', 'meter', line);
+          const fill = make('span', 'fill', meter);
+          fill.style.width = `${Math.round(row.level * 100)}%`;
+          fill.dataset.tone = row.level < 0.1 ? 'bad' : row.level < 0.25 ? 'warn' : 'ok';
+        }
+        make('span', 'value', line).textContent = row.value;
+      }
+    }
+
+    const foot = make('div', 'balance-foot', balancePanel);
+    const meta = make('span', 'balance-meta', foot);
+    if (balanceState.loading) {
+      meta.textContent = ui.balance_refreshing || 'Checking…';
+    } else if (balanceState.updatedAt) {
+      const time = new Date(balanceState.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      meta.textContent = (ui.balance_updated || 'Updated at {time}').replace('{time}', time);
+    }
+    const refreshBtn = make('button', 'size-reset', foot);
+    refreshBtn.type = 'button';
+    refreshBtn.textContent = ui.balance_refresh || 'Refresh';
+    refreshBtn.disabled = balanceState.loading;
+    refreshBtn.addEventListener('click', () => {
+      balanceState.loading = true;
+      renderBalancePanel();
+      send({ type: 'query_balance', speak: true });
+    });
+  }
+
+  function placeDialog(el) {
+    const width = el.offsetWidth, height = el.offsetHeight;
+    const left = x + spriteW * 0.5 + width + 10 < viewW() ? x + spriteW * 0.5 : Math.max(8, x - spriteW * 0.5 - width);
+    el.style.transform = `translate3d(${clamp(left, 8, Math.max(8, viewW() - width - 8))}px, ${clamp(y - height / 2, 8, Math.max(8, viewH() - height - 8))}px, 0)`;
+  }
+
+  function openBalancePanel(speak = false, { test = false } = {}) {
+    closeMenu();
+    closePanel();
+    closeChat();
+    balanceState.loading = true;
+    balancePanel.classList.add('show');
+    renderBalancePanel();
+    placeDialog(balancePanel);
+    syncDesktop();
+    send({ type: 'query_balance', speak, test });
+  }
+  function closeBalancePanel() { if (balancePanel.classList.contains('show')) { balancePanel.classList.remove('show'); syncDesktop(); } }
+  for (const type of ['keydown', 'keyup', 'keypress']) listen(balancePanel, type, event => { event.stopPropagation(); if (event.key === 'Escape') closeBalancePanel(); });
+
   // A closed shadow root hides its insides from the window, so clicks are told apart in two places:
   // the window only sees clicks elsewhere in the app, and the root sees which of her parts was hit.
   // The chat stays open on purpose: you may want to read code while talking.
-  listen(window, 'pointerdown', event => { if (!event.composedPath().includes(host)) { closeMenu(); closePanel(); } }, { capture: true });
+  listen(window, 'pointerdown', event => { if (!event.composedPath().includes(host)) { closeMenu(); closePanel(); closeBalancePanel(); } }, { capture: true });
   listen(root, 'pointerdown', event => {
     const path = event.composedPath();
     if (!path.includes(menu)) closeMenu();
     if (!path.includes(panel) && !path.includes(menu)) closePanel();
+    if (!path.includes(balancePanel) && !path.includes(menu)) closeBalancePanel();
   }, { capture: true });
 
   // ---- Settings -------------------------------------------------------------------------
@@ -516,8 +694,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (tabButtons.desktop) tabButtons.desktop.tab.hidden = !desktopState.supported;
   }
   function openPanel(focus) {
+    closeBalancePanel();
     panel.replaceChildren();
-    const s = settings, ai = settings.ai || {};
+    const s = settings, ai = settings.ai || {}, bal = settings.balance || {};
     if (TABS.some(([key]) => key === focus)) panelTab = focus;
     const head = make('div', 'panel-head', panel);
     make('b', '', head).textContent = ui.settings_title || 'Hagemi settings';
@@ -547,6 +726,18 @@ HAGEMI.boot = async function boot(send, options = {}) {
     });
     // Each control goes into the tab being filled.
     let into = tabButtons.pet.pane;
+    const textInput = (value, { placeholder = '', secret = false, maxLength = 300, onChange }) => {
+      const control = document.createElement('input');
+      control.type = secret ? 'password' : 'text';
+      control.value = value || '';
+      control.placeholder = placeholder;
+      control.maxLength = maxLength;
+      control.spellcheck = false;
+      control.autocomplete = 'off';
+      control.addEventListener('change', () => onChange(control.value));
+      return control;
+    };
+
     const section = title => { make('div', 'panel-section', into).textContent = title; };
     const field = (label, control) => {
       const row = make('label', 'field', into);
@@ -572,29 +763,51 @@ HAGEMI.boot = async function boot(send, options = {}) {
       control.addEventListener('change', () => onChange(control.checked));
       return control;
     };
-    const number = (value, min, max, onChange) => {
+    const number = (value, min, max, onChange, step = null) => {
       const control = document.createElement('input');
       control.type = 'number';
       control.min = min;
       control.max = max;
+      if (step != null) control.step = step;
       control.value = value;
       control.addEventListener('change', () => onChange(Number(control.value)));
-      return control;
-    };
-    const textInput = (value, placeholder, type, onChange) => {
-      const control = document.createElement('input');
-      control.type = type;
-      control.value = value || '';
-      control.placeholder = placeholder || '';
-      control.spellcheck = false;
-      control.autocomplete = 'off';
-      control.addEventListener('change', () => onChange(control.value));
       return control;
     };
 
     // Pet
     field(ui.language || 'Language', select(s.language, [['auto', ui.language_auto], ['en', ui.language_en], ['zhs', ui.language_zhs]], value => patch({ language: value })));
-    field(ui.size || 'Size', select(s.size, [['xs', ui.size_xs], ['s', ui.size_s], ['m', ui.size_m], ['l', ui.size_l], ['xl', ui.size_xl]], value => patch({ size: value })));
+    const petCtrl = createSliderBlock(into, {
+      label: ui.pet_size || 'Pet size',
+      min: 40,
+      max: 220,
+      step: 5,
+      value: pctFromHeight(),
+      onInput: pct => {
+        settings.size = 'm';
+        settings.customSizePx = pct === 100 ? 0 : Math.round((pct / 100) * SIZES.m);
+        applySize();
+      },
+      onCommit: pct => patch({ size: 'm', customSizePx: pct === 100 ? 0 : Math.round((pct / 100) * SIZES.m) }),
+      onReset: () => patch({ size: 'm', customSizePx: 0 }),
+    });
+    sizeSlider = petCtrl.range;
+    sizePxText = petCtrl.valEl;
+    const bubbleCtrl = createSliderBlock(into, {
+      label: ui.bubble_size || 'Bubble size',
+      min: 60,
+      max: 180,
+      step: 5,
+      value: clamp(Math.round(Number(s.bubbleScale) || 100), 60, 180),
+      onInput: pct => {
+        settings.bubbleScale = pct;
+        applyBubbleScale();
+      },
+      onCommit: pct => patch({ bubbleScale: pct }),
+      onReset: () => patch({ bubbleScale: 100 }),
+    });
+    bubbleSlider = bubbleCtrl.range;
+    bubbleValText = bubbleCtrl.valEl;
+    make('div', 'panel-note', into).textContent = ui.size_wheel_hint || '';
     field(ui.animation || 'Animation', select(s.animation, [['smooth', ui.animation_smooth], ['balanced', ui.animation_balanced], ['saver', ui.animation_saver]], value => patch({ animation: value })));
     field(ui.chattiness || 'Chattiness', select(s.chattiness, [['quiet', ui.chattiness_quiet], ['normal', ui.chattiness_normal], ['chatty', ui.chattiness_chatty]], value => patch({ chattiness: value })));
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
@@ -703,20 +916,33 @@ HAGEMI.boot = async function boot(send, options = {}) {
         anthropic: 'claude-haiku-5-5',
         gemini: 'gemini-3.5-flash-lite',
       };
-      const baseUrlInput = textInput(ai.apiBaseUrl, baseHints[provider] || '', 'text', value => {
-        apiTestState = null;
-        renderApiTest();
-        patch({ ai: { apiBaseUrl: value } });
+      const baseUrlInput = textInput(ai.apiBaseUrl, {
+        placeholder: baseHints[provider] || '',
+        maxLength: 300,
+        onChange: value => {
+          apiTestState = null;
+          renderApiTest();
+          patch({ ai: { apiBaseUrl: value } });
+        },
       });
-      const apiKeyInput = textInput(ai.apiKey, ui.ai_apiKey_placeholder || 'Blank = HAGEMI_API_KEY / local', 'password', value => {
-        apiTestState = null;
-        renderApiTest();
-        patch({ ai: { apiKey: value } });
+      const apiKeyInput = textInput('', {
+        placeholder: ai.hasApiKey ? (ui.balance_apiKey_saved || 'Saved (type to replace)') : (ui.ai_apiKey_placeholder || 'Blank = HAGEMI_API_KEY / local'),
+        secret: true,
+        maxLength: 300,
+        onChange: value => {
+          apiTestState = null;
+          renderApiTest();
+          patch({ ai: { apiKey: value } });
+        },
       });
-      const apiModelInput = textInput(ai.apiModel, modelHints[provider] || '', 'text', value => {
-        apiTestState = null;
-        renderApiTest();
-        patch({ ai: { apiModel: value } });
+      const apiModelInput = textInput(ai.apiModel, {
+        placeholder: modelHints[provider] || '',
+        maxLength: 120,
+        onChange: value => {
+          apiTestState = null;
+          renderApiTest();
+          patch({ ai: { apiModel: value } });
+        },
       });
       field(ui.ai_apiBaseUrl || 'API Base URL', baseUrlInput);
       field(ui.ai_apiKey || 'API Key', apiKeyInput);
@@ -724,8 +950,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
       apiTestButton = make('button', 'update-button api-test-btn', into);
       apiTestButton.type = 'button';
       apiTestButton.addEventListener('click', () => {
-        const draft = { provider, apiBaseUrl: baseUrlInput.value, apiKey: apiKeyInput.value, apiModel: apiModelInput.value };
-        settings = { ...settings, ai: { ...settings.ai, ...draft } };
+        const draft = { provider, apiBaseUrl: baseUrlInput.value, apiModel: apiModelInput.value };
+        if (apiKeyInput.value !== '') draft.apiKey = apiKeyInput.value;
+        const nextAi = { ...settings.ai, ...draft };
+        if (draft.apiKey !== undefined) {
+          nextAi.hasApiKey = !!String(draft.apiKey).trim();
+          nextAi.apiKey = '';
+        }
+        settings = { ...settings, ai: nextAi };
         apiTestState = { phase: 'testing' };
         renderApiTest();
         send({ type: 'ai_test', ai: draft });
@@ -736,10 +968,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
       renderApiTest();
     }
     field(ui.ai_contextLevel || 'What she can see', select(ai.contextLevel, [['minimal', ui.context_minimal], ['titles', ui.context_titles], ['snippets', ui.context_snippets]], value => patch({ ai: { contextLevel: value } })));
-    field(ui.ai_minIntervalMin || 'Minutes between', number(ai.minIntervalMin, 1, 1440, value => patch({ ai: { minIntervalMin: value } })));
-    field(ui.ai_maxPerHour || 'Max per hour', number(ai.maxPerHour, 0, 60, value => patch({ ai: { maxPerHour: value } })));
-    field(ui.ai_maxPerDay || 'Max per day', number(ai.maxPerDay, 0, 500, value => patch({ ai: { maxPerDay: value } })));
-    field(ui.ai_dailyTokenBudget || 'Daily token budget', number(ai.dailyTokenBudget, 0, 500000, value => patch({ ai: { dailyTokenBudget: value } })));
+    field(ui.ai_minIntervalMin || 'Seconds between', number(Math.round((ai.minIntervalMin ?? 2) * 60), 10, 86400, value => patch({ ai: { minIntervalMin: Math.round(value) / 60 } }), 5));
+    field(ui.ai_maxPerHour || 'Max per hour', number(ai.maxPerHour, 0, 360, value => patch({ ai: { maxPerHour: value } })));
+    field(ui.ai_maxPerDay || 'Max per day', number(ai.maxPerDay, 0, 3000, value => patch({ ai: { maxPerDay: value } })));
+    field(ui.ai_dailyTokenBudget || 'Daily token budget', number(ai.dailyTokenBudget, 0, 2000000, value => patch({ ai: { dailyTokenBudget: value } })));
     if (provider === 'antigravity') {
       field(ui.ai_pauseBelowQuota || 'Stop below quota %', number(Math.round((ai.pauseBelowQuota ?? 0.1) * 100), 0, 100, value => patch({ ai: { pauseBelowQuota: value / 100 } })));
     }
@@ -753,6 +985,27 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (usage) {
       section(ui.section_usage || 'Usage today');
       make('div', 'panel-note', into).textContent = (ui.usage || '{calls} AI comments, about {tokens} tokens').replace('{calls}', usage.calls).replace('{tokens}', usage.tokens);
+    }
+
+    section(ui.section_balance || 'Third-party balance');
+    field(ui.balance_enabled || 'Enable balance query', check(bal.enabled, value => { patch({ balance: { enabled: value } }); rerenderPanel(); }));
+    if (bal.enabled) {
+      field(ui.balance_provider || 'Provider', select(bal.provider || 'auto', [
+        ['auto', ui.balance_provider_auto || 'Auto'],
+        ['deepseek', ui.balance_provider_deepseek || 'DeepSeek'],
+        ['openai_billing', ui.balance_provider_openai || 'OpenAI / OneAPI'],
+        ['custom_json', ui.balance_provider_custom || 'Custom JSON'],
+      ], value => patch({ balance: { provider: value } })));
+      field(ui.balance_label || 'Display name', textInput(bal.label, { placeholder: 'API', maxLength: 24, onChange: value => patch({ balance: { label: value } }) }));
+      field(ui.balance_baseUrl || 'Base URL', textInput(bal.baseUrl, { placeholder: 'https://api.deepseek.com', maxLength: 300, onChange: value => patch({ balance: { baseUrl: value } }) }));
+      field(ui.balance_apiKey || 'API Key', textInput('', { placeholder: bal.hasApiKey ? (ui.balance_apiKey_saved || 'Saved (type to replace)') : 'sk-...', secret: true, maxLength: 300, onChange: value => patch({ balance: { apiKey: value } }) }));
+      field(ui.balance_currency || 'Currency', textInput(bal.currency, { placeholder: '¥', maxLength: 6, onChange: value => patch({ balance: { currency: value } }) }));
+      field(ui.balance_jsonPath || 'JSON path', textInput(bal.jsonPath, { placeholder: 'data.balance', maxLength: 120, onChange: value => patch({ balance: { jsonPath: value } }) }));
+      field(ui.balance_pollIntervalMin || 'Refresh interval (min)', number(bal.pollIntervalMin ?? 15, 1, 1440, value => patch({ balance: { pollIntervalMin: value } })));
+      const testBalBtn = make('button', 'update-button', into);
+      testBalBtn.type = 'button';
+      testBalBtn.textContent = ui.balance_test || 'Test & refresh now';
+      testBalBtn.addEventListener('click', () => setTimeout(() => openBalancePanel(true, { test: true }), 20));
     }
 
     // Desktop
@@ -794,12 +1047,39 @@ HAGEMI.boot = async function boot(send, options = {}) {
     openPanel();
     if (panelBody) panelBody.scrollTop = scroll;
   }
-  function closePanel() { if (panelOpen()) { panel.classList.remove('show'); syncDesktop(); } }
+  function closePanel() { sizeSlider = sizePxText = bubbleSlider = bubbleValText = null; if (panelOpen()) { panel.classList.remove('show'); syncDesktop(); } }
   // Typing in the form must not reach the app's keyboard shortcuts or composer.
   for (const type of ['keydown', 'keyup', 'keypress']) listen(panel, type, event => { event.stopPropagation(); if (event.key === 'Escape') closePanel(); });
 
   // ---- Chat -----------------------------------------------------------------------------
   let chatState = { messages: [], busy: false, model: '' }, chatBuilt = null, lookArmed = false, capturing = false, chatSpot = null, shownModel = '';
+  let chatTab = 'chat', remarksState = [], unreadRemarks = false, remarksInitialized = false, lastChatMsgId = '';
+  const openRemarkDetails = new Set();
+  function followUpRemark(id) {
+    if (!id) return;
+    send({ type: 'chat_followup', id });
+    openChat('chat');
+  }
+  function formatRemarkTime(at) {
+    if (!Number.isFinite(at)) return '';
+    const d = new Date(at), now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    return sameDay
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+  function buildRemarkContext(parent, info, className, detailKey) {
+    const facts = Array.isArray(info?.facts) ? info.facts : [];
+    const situation = info?.situation || '';
+    if (!situation && !facts.length) return;
+    const details = make('details', className, parent);
+    if (detailKey && openRemarkDetails.has(detailKey)) details.open = true;
+    if (detailKey) details.addEventListener('toggle', () => { if (details.open) openRemarkDetails.add(detailKey); else openRemarkDetails.delete(detailKey); });
+    make('summary', '', details).textContent = t('remarks_context', 'What I saw');
+    const body = make('div', 'remark-ctx-body', details);
+    if (situation) make('div', 'remark-sit', body).textContent = situation;
+    for (const fact of facts) make('div', 'remark-fact', body).textContent = fact;
+  }
   function buildChat() {
     const head = make('div', 'chat-head', chat);
     const avatar = make('div', 'chat-avatar', head);
@@ -813,10 +1093,17 @@ HAGEMI.boot = async function boot(send, options = {}) {
     make('span', 'chat-model-caret', model).textContent = '▾';
     const picker = make('select', 'chat-model-pick', model);
     listen(picker, 'change', () => { if (picker.value) send({ type: 'chat_model', model: picker.value }); });
-    const clear = button('chat-btn', head, '🧹', () => send({ type: 'chat_clear' }));
+    const clear = button('chat-btn', head, '🧹', () => send({ type: chatTab === 'remarks' ? 'remarks_clear' : 'chat_clear' }));
     const close = button('chat-btn close', head, '×', closeChat);
+    const tabs = make('div', 'chat-tabs', chat);
+    tabs.setAttribute('role', 'tablist');
+    const tabChat = button('chat-tab', tabs, '', () => { chatTab = 'chat'; renderChat(); setTimeout(() => input.focus(), 0); });
+    tabChat.setAttribute('role', 'tab');
+    const tabRemarks = button('chat-tab', tabs, '', () => { chatTab = 'remarks'; unreadRemarks = false; renderChat(); });
+    tabRemarks.setAttribute('role', 'tab');
     const log = make('div', 'chat-log', chat);
     log.setAttribute('aria-live', 'polite');
+    const remarksLog = make('div', 'remarks-log', chat);
     const compose = make('div', 'chat-compose', chat);
     const tools = make('div', 'chat-tools', compose);
     const look = button('look', tools, '', () => { lookArmed = !lookArmed; renderChat(); input.focus(); });
@@ -849,7 +1136,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     listen(head, 'pointerup', endDrag);
     listen(head, 'pointercancel', endDrag);
     portrait(face, 'idle', true);
-    return { avatar, dot, name, model, modelText, picker, clear, close, log, look, hint, input, go };
+    return { avatar, dot, name, model, modelText, picker, clear, close, tabChat, tabRemarks, log, remarksLog, compose, look, hint, input, go };
   }
   function placeChat() {
     const width = chat.offsetWidth, height = chat.offsetHeight;
@@ -861,17 +1148,20 @@ HAGEMI.boot = async function boot(send, options = {}) {
     chatSpot = { left: clamp(chatSpot.left, 8, Math.max(8, viewW() - width - 8)), top: clamp(chatSpot.top, 8, Math.max(8, viewH() - height - 8)) };
     chat.style.transform = `translate3d(${chatSpot.left}px, ${chatSpot.top}px, 0)`;
   }
-  function openChat() {
+  function openChat(tab = null) {
+    closeBalancePanel();
     chatBuilt ||= buildChat();
     closeMenu();
     hideHud();
+    if (tab === 'chat' || tab === 'remarks') chatTab = tab;
+    if (chatTab === 'remarks') unreadRemarks = false;
     const wasOpen = chatOpen();
     chat.classList.add('show');
     renderChat();
     if (!wasOpen) placeChat();
     syncDesktop();
     // Focus once the desktop window may take it.
-    setTimeout(() => chatBuilt.input.focus(), desk ? 60 : 0);
+    if (chatTab === 'chat') setTimeout(() => chatBuilt.input.focus(), desk ? 60 : 0);
   }
   function closeChat() {
     if (!chatOpen()) return;
@@ -889,18 +1179,56 @@ HAGEMI.boot = async function boot(send, options = {}) {
     c.go.title = t('chat_send', 'Send');
     c.go.setAttribute('aria-label', t('chat_send', 'Send'));
     c.input.placeholder = t('chat_placeholder', 'Say something to Hagemi…');
-    c.clear.disabled = waiting || !chatState.messages.length;
+    if (chatTab === 'remarks') {
+      c.clear.disabled = !remarksState.length;
+      c.clear.title = t('remarks_clear', 'Clear comment history');
+      c.clear.setAttribute('aria-label', c.clear.title);
+    } else {
+      c.clear.disabled = waiting || !chatState.messages.length;
+      c.clear.title = t('chat_clear', 'Clear');
+      c.clear.setAttribute('aria-label', c.clear.title);
+    }
     c.dot.dataset.busy = String(waiting);
+  }
+  function renderRemarks() {
+    const c = chatBuilt;
+    const prevScroll = c.remarksLog.scrollTop;
+    c.remarksLog.replaceChildren();
+    if (!remarksState.length) {
+      const empty = make('div', 'chat-empty', c.remarksLog);
+      portrait(make('canvas', '', empty), 'thinking', false);
+      make('div', '', empty).textContent = t('remarks_empty', 'No AI remarks yet!');
+      return;
+    }
+    for (const item of remarksState) {
+      const cardEl = make('div', 'remark-card', c.remarksLog);
+      const meta = make('div', 'remark-meta', cardEl);
+      make('span', 'remark-time', meta).textContent = formatRemarkTime(item.at);
+      if (item.model) make('span', 'remark-model', meta).textContent = `✦ ${item.model}`;
+      make('div', 'remark-text', cardEl).textContent = item.text;
+      buildRemarkContext(cardEl, item, 'remark-ctx', item.id);
+      const foot = make('div', 'remark-foot', cardEl);
+      const replyBtn = button('remark-reply', foot, t('remarks_reply', '💬 Reply'), () => followUpRemark(item.id));
+      replyBtn.disabled = !!chatState.busy;
+    }
+    c.remarksLog.scrollTop = prevScroll;
   }
   function renderChat() {
     if (!chatBuilt) return;
     const c = chatBuilt;
     c.name.textContent = t('chat_title', 'Hagemi');
-    c.clear.title = t('chat_clear', 'Clear');
-    c.clear.setAttribute('aria-label', t('chat_clear', 'Clear'));
     c.close.title = t('close', 'Close');
     c.close.setAttribute('aria-label', t('close', 'Close'));
     c.hint.textContent = t('chat_hint', '');
+    const onRemarks = chatTab === 'remarks';
+    c.tabChat.setAttribute('aria-selected', String(!onRemarks));
+    c.tabChat.textContent = `💬 ${t('chat_tab_chat', 'Chat')}`;
+    c.tabRemarks.setAttribute('aria-selected', String(onRemarks));
+    c.tabRemarks.dataset.news = String(unreadRemarks && !onRemarks);
+    c.tabRemarks.textContent = `📜 ${t('chat_tab_remarks', 'Remarks')}${remarksState.length ? ` (${remarksState.length})` : ''}`;
+    c.log.hidden = onRemarks;
+    c.compose.hidden = onRemarks;
+    c.remarksLog.hidden = !onRemarks;
     // The model that will answer, which changes by itself when one runs out.
     const model = chatState.model || '';
     const customProvider = !!(settings.ai?.provider && settings.ai.provider !== 'antigravity');
@@ -912,7 +1240,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!customProvider) renderModelPicker(model);
     if (shownModel && model !== shownModel) { c.model.classList.remove('changed'); void c.model.offsetWidth; c.model.classList.add('changed'); }
     shownModel = model;
+    if (onRemarks) {
+      renderRemarks();
+      renderChatControls();
+      return;
+    }
     const nearBottom = c.log.scrollHeight - c.log.scrollTop - c.log.clientHeight < 40;
+    const newestId = chatState.messages.at(-1)?.id || '';
     c.log.replaceChildren();
     if (!chatState.messages.length && !capturing) {
       const empty = make('div', 'chat-empty', c.log);
@@ -927,8 +1261,11 @@ HAGEMI.boot = async function boot(send, options = {}) {
     for (const message of chatState.messages) {
       if (message.role === 'model' && message.switchedFrom) make('div', 'note', c.log).textContent = fillIn(t('chat_switched', '{from} is napping, so {to} answered'), { from: message.switchedFrom, to: message.model });
       if (message.role === 'error') { make('div', 'msg oops', c.log).textContent = `🙀 ${t(message.key, message.key)}`; continue; }
-      const bubbleEl = make('div', `msg ${message.role === 'user' ? 'you' : 'her'}`, c.log);
+      const fromRemark = message.role === 'model' && !!message.remark;
+      const bubbleEl = make('div', `msg ${message.role === 'user' ? 'you' : 'her'}${fromRemark ? ' from-remark' : ''}`, c.log);
+      if (fromRemark) make('div', 'msg-tag', bubbleEl).textContent = `✦ ${t('chat_from_remark', 'From AI remark')}`;
       if (message.text) bubbleEl.append(message.text);
+      if (fromRemark) buildRemarkContext(bubbleEl, message.remark, 'msg-ctx', `chat:${message.id}`);
       if (message.look) {
         if (message.text) bubbleEl.append(document.createElement('br'));
         make('span', 'badge', bubbleEl).textContent = t('chat_screen_badge', '📷 Screen attached');
@@ -939,7 +1276,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
       for (let i = 0; i < 3; i++) make('span', '', typing);
       make('em', '', typing).textContent = capturing ? t('chat_peeking', 'Peeking at your screen…') : t('chat_thinking', 'Thinking…');
     }
-    if (nearBottom || chatState.busy) c.log.scrollTop = c.log.scrollHeight;
+    if (nearBottom || chatState.busy || (newestId && newestId !== lastChatMsgId)) c.log.scrollTop = c.log.scrollHeight;
+    lastChatMsgId = newestId;
     renderChatControls();
   }
   // Her list first, in its order, then every other model the app offers. Rebuilt only when the
@@ -1026,6 +1364,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
     renderChat();
   }
+  function receiveRemarks(list) {
+    const prevTop = remarksState[0]?.id || '';
+    remarksState = Array.isArray(list) ? list : [];
+    const nextTop = remarksState[0]?.id || '';
+    if (remarksInitialized && nextTop && nextTop !== prevTop && !(chatOpen() && chatTab === 'remarks')) unreadRemarks = true;
+    remarksInitialized = true;
+    if (chatOpen()) renderChat();
+  }
 
   // ---- Desktop window: mouse, focus and its tray --------------------------------------------
   // Over the desktop the OS decides who gets the mouse. She catches it only over herself and her
@@ -1041,7 +1387,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     const element = root.elementFromPoint(pointerX, pointerY);
     // A window that stops catching the mouse never hears it leave, so the status panel closes here.
     if (!dragging && (hoverTimer || hud.classList.contains('show')) && element !== hit && !(element && hud.contains(element))) { clearTimeout(hoverTimer); hoverTimer = 0; hideHud(); }
-    const want = !!dragging || menuOpen() || panelOpen() || overHer(pointerX, pointerY);
+    const want = !!dragging || menuOpen() || panelOpen() || balancePanel.classList.contains('show') || overHer(pointerX, pointerY);
     if (want !== interactive) { interactive = want; desk.setInteractive(want); }
     const focus = chatOpen() || panelOpen();
     if (focus !== syncDesktop.focus) { syncDesktop.focus = focus; desk.setFocus(focus); }
@@ -1051,9 +1397,20 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
 
   function patch(change) {
-    settings = { ...settings, ...change, ai: { ...settings.ai, ...change.ai } };
+    const nextBalance = { ...settings.balance, ...change.balance };
+    if (change.balance?.apiKey !== undefined) {
+      nextBalance.hasApiKey = !!String(change.balance.apiKey).trim();
+      nextBalance.apiKey = '';
+    }
+    const nextAi = { ...settings.ai, ...change.ai };
+    if (change.ai?.apiKey !== undefined) {
+      nextAi.hasApiKey = !!String(change.ai.apiKey).trim();
+      nextAi.apiKey = '';
+    }
+    settings = { ...settings, ...change, balance: nextBalance, ai: nextAi };
     applyVisibility();
     applySize();
+    applyBubbleScale();
     send({ type: 'settings', patch: change });
   }
   // Her own hide ends on time, not at the next message: those can be far apart while agents work.
@@ -1061,7 +1418,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function applyVisibility() {
     const hidden = !!(settings.hidden || (settings.hiddenUntil && Date.now() < settings.hiddenUntil));
     stage.style.display = hidden ? 'none' : 'block';
-    if (hidden) { closeBubble(); hideHud(); }
+    if (hidden) { closeBubble(); hideHud(); closeBalancePanel(); }
     clearTimeout(unhideTimer);
     if (!settings.hidden && settings.hiddenUntil > Date.now()) unhideTimer = setTimeout(applyVisibility, Math.min(2 ** 31 - 1, settings.hiddenUntil - Date.now() + 50));
     // The tray offers to show her while she hides, even though her window is still up.
@@ -1175,6 +1532,20 @@ HAGEMI.boot = async function boot(send, options = {}) {
   listen(hit, 'pointerup', endDrag);
   listen(hit, 'pointercancel', endDrag);
   listen(hit, 'contextmenu', event => { event.preventDefault(); openMenu(event.clientX, event.clientY); });
+  listen(hit, 'wheel', event => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const nextPct = clamp(Math.round((pctFromHeight() + (event.deltaY < 0 ? 5 : -5)) / 5) * 5, 40, 220);
+    const nextPx = nextPct === 100 ? 0 : Math.round((nextPct / 100) * SIZES.m);
+    settings.size = 'm';
+    settings.customSizePx = nextPx;
+    applySize();
+    clearTimeout(sizeWheelTimer);
+    sizeWheelTimer = setTimeout(() => {
+      send({ type: 'settings', patch: { size: 'm', customSizePx: nextPx } });
+    }, 250);
+  }, { passive: false });
   listen(hit, 'pointerenter', () => {
     clearTimeout(hoverTimer);
     if (settings.quotaHoverDelayMs === 0) showHud();
@@ -1222,7 +1593,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   // she reports being in view and leaves idleness to the agents' activity. On the desktop she is
   // always in view, and the system's own idle time says whether anyone is there.
   const presence = () => send({
-    type: 'presence', visible: !document.hidden,
+    type: 'presence', host: home, visible: !document.hidden,
     focused: home === 'pane' ? !document.hidden : home === 'desktop' ? !document.hidden : document.hasFocus(),
     idleMs: home === 'pane' ? null : home === 'desktop' ? systemIdleMs : Math.round(performance.now() - Math.max(lastPointerAt, lastKeyAt)),
     language: navigator.language,
@@ -1354,6 +1725,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     closeChat();
     closeMenu();
     closePanel();
+    closeBalancePanel();
     animator.override('bye', 1400);
     animator.play('leave');
   }
@@ -1364,6 +1736,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     cancelAnimationFrame(raf);
     clearInterval(presenceTimer);
     clearTimeout(hoverTimer);
+    clearTimeout(sizeWheelTimer);
     clearTimeout(captureTimer);
     clearTimeout(unhideTimer);
     abort.abort();
@@ -1380,18 +1753,29 @@ HAGEMI.boot = async function boot(send, options = {}) {
         settings = { ...settings, ...message.settings };
         ui = message.ui || ui;
         applySize();
+        applyBubbleScale();
         placeInitial();
         applyVisibility();
         trayLabels();
         break;
-      case 'settings':
+      case 'settings': {
+        const uiChanged = !!(message.ui && message.ui.settings_title !== ui.settings_title);
         settings = { ...settings, ...message.settings };
         ui = message.ui || ui;
-        rerenderPanel();
+        if (uiChanged || !root.activeElement?.matches?.('input, textarea, select')) rerenderPanel();
+        if (uiChanged && menuOpen() && menuAt) openMenu(menuAt.x, menuAt.y);
+        if (uiChanged && balancePanel.classList.contains('show')) { renderBalancePanel(); placeDialog(balancePanel); }
         if (chatOpen()) renderChat();
         applySize();
+        applyBubbleScale();
         applyVisibility();
         trayLabels();
+        break;
+      }
+      case 'balance_report':
+        balanceState = { loading: false, rows: message.rows || [], updatedAt: message.updatedAt || Date.now() };
+        renderBalancePanel();
+        if (balancePanel.classList.contains('show')) placeDialog(balancePanel);
         break;
       case 'art':
         receiveArt(message.name, message.data);
@@ -1410,11 +1794,15 @@ HAGEMI.boot = async function boot(send, options = {}) {
       case 'chat':
         receiveChat(message.chat || {});
         break;
+      case 'remarks':
+        receiveRemarks(message.remarks);
+        break;
       case 'captured':
         captured();
         break;
       case 'command':
-        if (message.name === 'chat') openChat();
+        if (message.name === 'chat') openChat('chat');
+        else if (message.name === 'remarks') openChat('remarks');
         else if (message.name === 'settings') openPanel();
         break;
       case 'facts':
@@ -1430,7 +1818,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         break;
       case 'say':
         if (settings.muted && !message.force) break;
-        speechQueue.push({ text: message.text, mood: message.mood, ai: message.ai, ms: message.ms, queuedAt: performance.now() });
+        speechQueue.push({ text: message.text, mood: message.mood, ai: message.ai, remarkId: message.remarkId || null, ms: message.ms, queuedAt: performance.now() });
         if (speechQueue.length > 2) speechQueue.shift();
         break;
       case 'models':
@@ -1461,7 +1849,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   usePose('idle');
   preloadClones();
   raf = requestAnimationFrame(frame);
+  send({ type: 'ready', host: home, language: navigator.language });
   presence();
-  send({ type: 'ready', host: home });
   return { receive, dispose, animator, openChat, openPanel, get position() { return { x, y }; } };
 };

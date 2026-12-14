@@ -1,6 +1,6 @@
 {
   "name": "hagemi-pet-agy",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "A chibi Gemini catgirl desktop pet for the Antigravity app: reacts to your agents, quota and the time of day.",
   "type": "module",
   "private": true,

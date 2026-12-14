@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.6
+
+- Resize her and her speech bubbles with sliders in the right-click menu or **Settings → Pet**, or hold Ctrl and scroll over her.
+- New **Check quota & balance…** in the right-click menu. It can also show the balance of a third-party API (DeepSeek, OpenAI-compatible relays, or any JSON endpoint), set up under **Settings → AI**. The key stays in her settings file and is never sent to her pages.
+- The chat has a **Remarks** tab with her recent AI comments and what she saw when she made them. Reply to any of them, or use the 💬 button on an AI bubble, to keep talking about it.
+- Her comments know more of the conversation: recent turns and tools, within a small token budget. She also checks in during long turns, and Chattiness now changes how often she comments.
+- The time between AI comments is set in seconds, down to 10.
+- The status panel follows the conversation tab you are looking at, and estimates the context after a compaction (shown with a ~) until the next reply.
+- Changing the app language updates open menus and side panes at once.
+- Contributed by celeste9919 in [#2](https://github.com/KCFindstr/hagemi-pet-agy/pull/2): size sliders and the quota & balance panel.
+- Fixed: a scripted line could pop up right before an AI comment that was still loading.
+- Fixed: the status panel re-read the conversation's last steps every few seconds while an agent worked.
+
 ## 0.2.5
 
 - Her AI models are now a list under **Settings → AI**, tried in order for both her comments and the chat. Drag to reorder (or Alt+↑/↓). When one is out of quota (it rests 10 minutes), overloaded (2 minutes) or unavailable (6 hours), the next one answers with the whole conversation; a sign-in or request error stops at once. After your list she tries other Gemini models with quota left, unless you turn that off. Your previously chosen model becomes the first entry.

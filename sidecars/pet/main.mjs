@@ -4,20 +4,22 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Brain, Budget, ModelResolver } from './lib/brain.mjs';
+import { Brain, Budget, ModelResolver, selectRecentTurns } from './lib/brain.mjs';
 import { RendererBridge } from './lib/cdp.mjs';
+import { fetchThirdPartyBalance } from './lib/balance.mjs';
 import { Chat } from './lib/chat.mjs';
 import { callCustomApi, isCustomApiConfigured } from './lib/custom-api.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
-import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, REACTIONS, timeOfDay } from './lib/director.mjs';
+import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
 import { fill, resolveLanguage, UI } from './lib/lines.mjs';
 import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
-import { PanelServer, panelPage } from './lib/panel.mjs';
+import { elsewhereMessage, PanelServer, panelPage } from './lib/panel.mjs';
 import { hagemiPaths } from './lib/paths.mjs';
 import { buildPrompt, parseReply, scrub } from './lib/persona.mjs';
-import { formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
+import { formatBalanceError, formatBalanceSpeech, formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
+import { RemarkLog } from './lib/remarks.mjs';
 import { readArt, rendererSource } from './lib/renderer-source.mjs';
 import { SettingsStore } from './lib/settings.mjs';
 import { agentsValue, SessionStats, sessionRows } from './lib/stats.mjs';
@@ -35,9 +37,10 @@ try { mkdirSync(dataDir, { recursive: true }); process.chdir(dataDir); } catch {
 
 const settings = new SettingsStore(join(dataDir, 'settings.json'));
 const budget = new Budget(join(dataDir, 'budget.json'));
+const remarks = new RemarkLog(join(dataDir, 'remarks.json'));
 const ls = new LanguageServer();
 const models = new ModelResolver(ls);
-const stats = new SessionStats({ ls });
+const stats = new SessionStats({ ls, checkCompaction: true });
 // Models resting after a failure, shared so a model that just failed a chat is not asked for a comment.
 const cooldowns = new Map();
 
@@ -45,6 +48,10 @@ let appLanguage = 'en';
 let facts = { running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, connected: false };
 let quota = { level: null, mood: 'ok', buckets: [], resetInMs: null };
 let allBuckets = [];
+let thirdPartyBalance = null;
+let lastBalancePollAt = 0;
+let balanceRequest = 0;
+let balanceInFlight = null;
 let presence = { visible: true, focused: true, idleMs: 0 };
 let selectedModel = null;
 let chatStats = null, floatingWindows = 0;
@@ -53,6 +60,12 @@ let lastFactsJson = '', lastLoggedState = null, lastState = null;
 
 const language = () => resolveLanguage(settings.value.language, appLanguage);
 const ui = () => UI[language()];
+// Never send plaintext API keys back to renderer pages (CDP, desktop, or side pane).
+const publicSettings = (value = settings.value) => ({
+  ...value,
+  balance: { ...value.balance, apiKey: '', hasApiKey: !!value.balance?.apiKey },
+  ai: { ...value.ai, apiKey: '', hasApiKey: !!value.ai?.apiKey },
+});
 const quotaOptions = () => ({ lowAt: settings.value.quota.lowAt, criticalAt: settings.value.quota.criticalAt, resetSoonMs: settings.value.quota.resetSoonMin * MINUTE });
 
 // She lives in one of three places: floating over the whole desktop in her own window once its
@@ -67,6 +80,7 @@ const panel = panelPort ? new PanelServer({
   port: panelPort,
   token: panelToken,
   onMessage: onPetMessage,
+  onDrop: client => { if (client.focusVisible) syncHostFocus(); },
   log,
   files: {
     page: panelPage,
@@ -128,7 +142,17 @@ const brain = new Brain({
     return levels.length ? Math.max(...levels) : null;
   },
   say: (result, trigger) => {
-    pets.broadcast({ t: 'say', text: result.text, mood: result.mood, ai: result.ai, force: trigger === 'greet' });
+    let remarkId = null;
+    if (result.ai) {
+      const saved = remarks.add({
+        trigger, language: result.language || language(),
+        situation: result.situation || '', facts: result.facts || [],
+        text: result.text, mood: result.mood || null, model: result.model || '',
+      });
+      remarkId = saved?.id || null;
+      pets.broadcast({ t: 'remarks', remarks: remarks.list() });
+    }
+    pets.broadcast({ t: 'say', text: result.text, mood: result.mood, ai: result.ai, remarkId, force: trigger === 'greet' });
     if (process.env.HAGEMI_DEBUG) log(`${trigger}${result.ai ? ' (ai)' : ''}: ${result.text}`);
   },
 });
@@ -137,6 +161,7 @@ const brain = new Brain({
 function hudRows() {
   const strings = ui(), lang = language();
   const rows = [...quotaRows(quota.buckets, strings, lang), ...sessionRows(chatStats, facts.focus, strings, lang)];
+  if (settings.value.balance.enabled) rows.push({ kind: 'head', label: strings.hud_balance }, balanceRow());
   if (rows.length) rows.push({ kind: 'rule' });
   rows.push({ label: strings.hud_agents, value: agentsValue(facts, strings, lang) });
   const usage = budget.usage;
@@ -174,8 +199,8 @@ function act(trigger) {
 
 function context(extra = {}) {
   return {
-    running: facts.running, subagents: facts.subagents, lastTool: facts.lastTool, toolCount: facts.toolCount, title: facts.title,
-    userText: facts.userText, agentText: facts.agentText, quotaPercent: quota.level == null ? null : Math.round(quota.level * 100), model: selectedModel?.label,
+    running: facts.running, subagents: facts.subagents, category: facts.category, lastTool: facts.lastTool, recentTools: facts.recentTools, toolCount: facts.toolCount, title: facts.title,
+    userText: facts.userText, agentText: facts.agentText, recentTurns: facts.recentTurns, quotaPercent: quota.level == null ? null : Math.round(quota.level * 100), model: selectedModel?.label,
     ...extra,
   };
 }
@@ -202,7 +227,7 @@ function onEvent(event) {
       const trigger = classifyTurnEnd(event);
       moment(trigger, {
         title: event.title, toolCount: event.toolCount, durationMin: Math.round((event.durationMs || 0) / MINUTE),
-        userText: event.userText, agentText: event.agentText, vars: { count: event.toolCount || 0 },
+        userText: event.userText, agentText: event.agentText, recentTurns: event.recentTurns, recentTools: event.recentTools, vars: { count: event.toolCount || 0 },
       });
       break;
     }
@@ -233,7 +258,7 @@ function onEvent(event) {
   }
 }
 
-let previousRunning = 0, previousWaiting = false;
+let previousRunning = 0, previousWaiting = false, turnProgressAt = 0, turnProgressTools = 0, lastLongRunAt = 0;
 const monitor = new Monitor({
   ls, onEvent, log,
   onFacts(next) {
@@ -243,11 +268,31 @@ const monitor = new Monitor({
     previousWaiting = next.waiting;
     if (next.running === 2 && previousRunning < 2) moment('busy');
     if (next.running >= 3 && previousRunning < 3) moment('swamped', { vars: { count: next.running } });
+    if (next.running && !previousRunning) { turnProgressAt = now; turnProgressTools = next.toolCount || 0; }
     previousRunning = next.running;
     if (next.running || next.subagents) activeSince ||= now;
     else if (next.idleMs > 10 * MINUTE) activeSince = null;
-    if (next.longestRunMs > 12 * MINUTE && !monitor.longRunWarned) { monitor.longRunWarned = true; moment('long_run', { durationMin: Math.round(next.longestRunMs / MINUTE) }); }
-    if (!next.running) monitor.longRunWarned = false;
+    if (!next.running) { turnProgressAt = 0; turnProgressTools = 0; lastLongRunAt = 0; }
+    else {
+      if (next.longestRunMs >= 5 * MINUTE && now - lastLongRunAt >= 5 * MINUTE) {
+        lastLongRunAt = now;
+        turnProgressAt = now;
+        turnProgressTools = next.toolCount || 0;
+        moment('long_run', { durationMin: Math.round(next.longestRunMs / MINUTE) });
+      } else if (!brain.inFlight) {
+        const cadence = progressCadence(settings.value.chattiness, settings.value.ai);
+        if (cadence && turnProgressAt) {
+          const toolsSince = Math.max(0, (next.toolCount || 0) - turnProgressTools);
+          const elapsedSec = (now - Math.max(turnProgressAt, brain.lastBubbleAt)) / 1000;
+          if ((toolsSince >= cadence.tools && elapsedSec >= cadence.minGapSec) || elapsedSec >= cadence.sec) {
+            turnProgressAt = now;
+            turnProgressTools = next.toolCount || 0;
+            const durationSec = Math.max(1, Math.round(next.longestRunMs / 1000));
+            moment('turn_progress', durationSec >= 60 ? { durationMin: Math.round(durationSec / 60) } : { durationSec });
+          }
+        }
+      }
+    }
     publishFacts();
     refreshStats(next.focus);
   },
@@ -302,6 +347,34 @@ async function pollModel() {
   } catch { /* The state file format is the app's own; she just goes without opinions. */ }
 }
 
+function balanceRow(result = thirdPartyBalance) {
+  const strings = ui();
+  return {
+    label: result?.label || settings.value.balance.label || strings.hud_balance,
+    value: result ? (result.ok ? result.display : fill(strings.balance_failed, { error: formatBalanceError(result.error, strings) })) : strings.balance_refreshing,
+  };
+}
+
+async function pollBalance({ force = false } = {}) {
+  const request = ++balanceRequest;
+  const config = settings.value.balance;
+  if (!config.enabled && !force) { thirdPartyBalance = null; lastBalancePollAt = 0; publishFacts(); return null; }
+  lastBalancePollAt = Date.now();
+  const job = (async () => {
+    let result;
+    try { result = await fetchThirdPartyBalance(config); } catch { result = { ok: false, label: config.label, error: 'network_error' }; }
+    if (request === balanceRequest) {
+      if (config.enabled) thirdPartyBalance = result;
+      publishFacts();
+    }
+    return result;
+  })();
+  balanceInFlight = job;
+  const result = await job;
+  if (request !== balanceRequest && balanceInFlight) return balanceInFlight;
+  return result;
+}
+
 function greet() {
   const now = new Date();
   const fest = festival(now);
@@ -320,6 +393,7 @@ function ambient() {
   for (const trigger of ambientTriggers({
     now: Date.now(), active: facts.running > 0, activeSinceMs: activeSince ? Date.now() - activeSince : 0,
     lastRemarkAgoMs: Date.now() - brain.lastBubbleAt, idleMs: Math.min(facts.idleMs || 0, presence.idleMs ?? Infinity),
+    chattiness: settings.value.chattiness,
   })) {
     moment(trigger, { vars: { name: `${new Date().getHours()}:00` } });
     break;
@@ -330,14 +404,9 @@ function ambient() {
 const desktopClients = () => (panel ? [...panel.clients.values()].filter(client => client.host === 'desktop' && client.ready) : []);
 const floatingWhere = () => (desktop.connected && desktopClients().length ? 'desktop' : floatingWindows ? 'window' : null);
 function sendAway(client) {
-  const strings = ui(), where = floatingWhere();
   client.ready = false;
   client.away = true;
-  const card = where === 'desktop' ? {
-    title: strings.pane_desktop_title, text: strings.pane_desktop_text,
-    actions: [{ action: 'chat', label: strings.pane_chat }, { action: 'settings', label: strings.pane_settings }, { action: 'pause', label: strings.pane_back, quiet: true }],
-  } : null;
-  pets.post(client, { t: 'elsewhere', where, text: strings.panel_elsewhere, card });
+  pets.post(client, elsewhereMessage(floatingWhere(), ui()));
 }
 function refreshPanes() {
   if (!panel) return;
@@ -378,7 +447,7 @@ function desktopAction(action) {
     case 'pause':
       // She waves goodbye before her window closes.
       settings.patch({ desktopFloat: false });
-      pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() });
+      pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
       clearTimeout(pauseTimer);
       waved = desktopClients();
       for (const client of waved) pets.post(client, { t: 'bye' });
@@ -394,12 +463,12 @@ function desktopAction(action) {
         waved = [];
       }
       settings.patch({ desktopFloat: true });
-      pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() });
+      pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
       desktop.retry();
       placeHer();
       break;
     case 'setup':
-      if (!settings.value.desktopFloat) { settings.patch({ desktopFloat: true }); pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() }); }
+      if (!settings.value.desktopFloat) { settings.patch({ desktopFloat: true }); pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() }); }
       desktop.setup();
       break;
     default:
@@ -415,6 +484,9 @@ function chatFacts(lang) {
   if (quota.level != null) lines.push(`${zh ? '额度（小鱼干）剩余' : 'Quota (dried fish) left'}: ${Math.round(quota.level * 100)}%`);
   if (selectedModel) lines.push(`${zh ? '用户给代理选的模型' : "The user's agent model"}: ${selectedModel.label}`);
   if (settings.value.ai.contextLevel !== 'minimal' && facts.title) lines.push(`${zh ? '当前对话标题' : 'Current chat title'}: ${scrub(facts.title, 70)}`);
+  if (settings.value.ai.contextLevel === 'snippets' && facts.recentTurns?.length) {
+    lines.push(...selectRecentTurns(facts.recentTurns, { language: lang, maxTokens: 350, maxTurns: 4 }));
+  }
   return lines;
 }
 
@@ -429,28 +501,88 @@ async function chatTurn(message, from) {
   await chat.send({ text: message.text, image });
 }
 
+// Side panes say which conversation they belong to as they come into view and leave it: the
+// panel follows the one shown most recently, else the conversation picked from view times.
+function syncHostFocus() {
+  if (!panel) return;
+  let chosen = null;
+  for (const client of panel.clients.values()) {
+    if (client.host === 'desktop' || !client.focusVisible) continue;
+    if (!chosen || client.focusAt > chosen.focusAt) chosen = client;
+  }
+  monitor.setHostFocus(chosen ? chosen.focusId : undefined);
+}
+
+function updateAppLanguage(next, { notify = true } = {}) {
+  if (typeof next !== 'string' || !next) return false;
+  const before = language();
+  appLanguage = next;
+  if (language() === before) return false;
+  if (notify) {
+    pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
+    refreshPanes();
+    publishFacts();
+  }
+  return true;
+}
+
 let greeted = false;
 function onPetMessage(message, from) {
   switch (message.type) {
-    case 'ready':
+    case 'focus':
+      if (from.transport === panel && from.host !== 'desktop') {
+        from.focusId = typeof message.conversationId === 'string' ? message.conversationId.trim().slice(0, 128) : '';
+        from.focusVisible = message.visible === true;
+        if (from.focusVisible) from.focusAt = Date.now();
+        syncHostFocus();
+      }
+      break;
+    case 'ready': {
+      let langChanged = false;
       if (from.transport === panel && from.host === 'desktop') {
+        langChanged = updateAppLanguage(message.language, { notify: false });
         desktop.connected = true;
+        const beforeWhere = lastWhere;
         placeHer();
-      } else if (from.transport === panel && floatingWhere()) { sendAway(from); break; }
-      pets.post(from, { t: 'hello', settings: settings.value, ui: ui() });
+        if (langChanged) {
+          pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
+          if (lastWhere === beforeWhere) refreshPanes();
+        }
+      } else if (from.transport === panel && floatingWhere()) {
+        sendAway(from);
+        break;
+      } else {
+        langChanged = updateAppLanguage(message.language, { notify: false });
+        if (langChanged) {
+          pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
+          refreshPanes();
+        }
+      }
+      pets.post(from, { t: 'hello', settings: publicSettings(), ui: ui() });
       pets.post(from, { t: 'update', update: updater.state });
       pets.post(from, { t: 'desktop', desktop: desktop.status() });
       pets.post(from, { t: 'chat', chat: chat.state() });
+      pets.post(from, { t: 'remarks', remarks: remarks.list() });
       lastFactsJson = '';
       publishFacts(true);
       sendModelChoices(from);
       if (!greeted) { greeted = true; setTimeout(greet, 900); }
       break;
+    }
     case 'chat_send':
       chatTurn(message, from).catch(error => log(`chat: ${error.message}`));
       break;
     case 'chat_clear':
       chat.clear();
+      break;
+    case 'chat_followup': {
+      const found = remarks.get(message.id);
+      if (found) chat.seedRemark(found);
+      break;
+    }
+    case 'remarks_clear':
+      remarks.clear();
+      pets.broadcast({ t: 'remarks', remarks: [] });
       break;
     case 'chat_model': {
       // Picked in the chat window: it goes to the top of the list and answers from the next turn.
@@ -470,6 +602,22 @@ function onPetMessage(message, from) {
     case 'update_install':
       updater.install();
       break;
+    case 'query_balance': {
+      const wantThirdParty = settings.value.balance.enabled || !!message.test;
+      Promise.all([pollQuota(), pollBalance({ force: wantThirdParty })]).then(([, fetched]) => {
+        const strings = ui(), lang = language();
+        const knownBuckets = allBuckets.filter(b => b.remaining != null);
+        const tp = wantThirdParty && fetched ? { ...fetched, enabled: true } : null;
+        const rows = quotaRows(knownBuckets, strings, lang);
+        if (tp) rows.push({ kind: 'head', label: strings.hud_balance }, balanceRow(fetched));
+        pets.post(from, { t: 'balance_report', rows, updatedAt: Date.now() });
+        if (message.speak) {
+          const mood = (tp && !tp.ok) || quota.mood === 'empty' || quota.mood === 'critical' ? 'oops' : 'happy';
+          pets.post(from, { t: 'say', text: formatBalanceSpeech(knownBuckets, tp, strings, lang), mood, ai: false, force: true });
+        }
+      }).catch(() => pets.post(from, { t: 'balance_report', rows: [], updatedAt: Date.now() }));
+      break;
+    }
     case 'art':
       pets.post(from, { t: 'art', name: message.name, data: readArt(message.name) });
       break;
@@ -484,8 +632,10 @@ function onPetMessage(message, from) {
       testCustomApi(from, message.ai);
       break;
     case 'presence':
+      // Side panes being replaced by a floating pet still send one presence before sendAway disposes them.
+      if (from.transport === panel && (from.away || (from.host !== 'desktop' && message.host !== 'desktop' && floatingWhere()))) break;
       presence = { visible: !!message.visible, focused: !!message.focused, idleMs: message.idleMs == null ? null : Number(message.idleMs) || 0 };
-      if (message.language) appLanguage = message.language;
+      updateAppLanguage(message.language);
       break;
     case 'remount':
       from.transport.remount(from);
@@ -510,13 +660,20 @@ function onPetMessage(message, from) {
 // have their own settings form and chat header.
 function changeSettings(change) {
   const before = settings.value;
+  const beforeLang = language();
   settings.patch(change);
   const after = settings.value;
   if (change.ai) brain.resetBackoff();
+  const langChanged = language() !== beforeLang;
   const providerChanged = before.ai.provider !== after.ai.provider;
   const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers || providerChanged;
   const chatModelChanged = modelsChanged || before.ai.apiModel !== after.ai.apiModel;
-  if (after.language !== before.language || modelsChanged) pets.broadcast({ t: 'settings', settings: after, ui: ui() });
+  const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || balanceChanged) {
+    pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
+  }
+  if (langChanged) refreshPanes();
+  if (balanceChanged) { thirdPartyBalance = null; pollBalance(); }
   if (chatModelChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
   publishFacts();
 }
@@ -560,12 +717,13 @@ async function sendModelChoices(target) {
   } catch { /* The picker falls back to a free-text field. */ }
 }
 
-const timers = [setInterval(pollQuota, 60000), setInterval(pollModel, 20000), setInterval(ambient, 5 * MINUTE)];
+const timers = [setInterval(pollQuota, 60000), setInterval(pollModel, 20000), setInterval(ambient, MINUTE), setInterval(() => { if (settings.value.balance.enabled && Date.now() - lastBalancePollAt >= settings.value.balance.pollIntervalMin * MINUTE) pollBalance(); }, MINUTE)];
 // Background checks install a new release by themselves unless that is turned off.
 const checkUpdates = () => { if (settings.value.autoCheckUpdates) updater.check({ auto: true }); };
 timers.push(setTimeout(checkUpdates, 15000), setInterval(checkUpdates, UPDATE_INTERVAL_MS));
 for (const timer of timers) timer.unref?.();
 pollModel().then(pollQuota);
+if (settings.value.balance.enabled) pollBalance();
 monitor.start();
 bridge.start();
 panel?.start().then(port => {

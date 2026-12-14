@@ -107,3 +107,56 @@ export function formatDuration(ms, language = 'en') {
   const days = Math.floor(hours / 24), left = hours % 24;
   return zh ? `${days} 天${left ? ` ${left} 小时` : ''}` : `${days}d${left ? ` ${left}h` : ''}`;
 }
+
+export function formatBalanceError(code, strings = {}) {
+  if (!code) return strings.balance_err_network || 'network error';
+  const http = /^http_(\d+)$/.exec(code);
+  if (http) return (strings.balance_err_http || 'HTTP {status}').replace('{status}', http[1]);
+  const map = {
+    invalid_url: strings.balance_err_invalid_url || 'invalid URL',
+    missing_key: strings.balance_err_missing_key || 'API key missing',
+    timeout: strings.balance_err_timeout || 'timed out',
+    network_error: strings.balance_err_network || 'network error',
+    parse_error: strings.balance_err_parse || 'unexpected response',
+  };
+  return map[code] || code;
+}
+
+export function formatBalanceSpeech(allBuckets = [], thirdParty = null, strings = {}, language = 'en') {
+  const zh = language === 'zhs';
+  const parts = [];
+  const groups = new Map();
+  for (const bucket of allBuckets) {
+    if (bucket.remaining == null) continue;
+    const name = bucket.group || 'Antigravity';
+    const prev = groups.get(name);
+    if (!prev || bucket.remaining < prev.remaining) {
+      groups.set(name, bucket);
+    }
+  }
+  const windowLabel = win => {
+    if (!win) return '';
+    if (zh) return win === '5h' ? '5 小时' : win === 'weekly' ? '每周' : win;
+    return win;
+  };
+  for (const [name, bucket] of groups) {
+    const pct = `${Math.round(bucket.remaining * 100)}%`;
+    const win = windowLabel(bucket.window);
+    const tag = win ? (zh ? `（${win}）` : ` (${win})`) : '';
+    parts.push(`${name}${tag} ${pct}`);
+  }
+  if (thirdParty?.ok && thirdParty.display) {
+    parts.push(`${thirdParty.label || strings.hud_balance || 'API'} ${thirdParty.display}`);
+  } else if (thirdParty && thirdParty.enabled && !thirdParty.ok && thirdParty.error) {
+    const errText = formatBalanceError(thirdParty.error, strings);
+    parts.push(zh
+      ? `${thirdParty.label || 'API'} ${(strings.balance_failed || '查询失败（{error}）').replace('{error}', errText)}`
+      : `${thirdParty.label || 'API'} ${(strings.balance_failed || 'Failed ({error})').replace('{error}', errText)}`);
+  }
+  if (!parts.length) {
+    return strings.balance_speech_empty || (zh ? '大号猫猫，现在还没有拿到额度或余额数据喵。' : 'No quota or balance readings yet, big cat.');
+  }
+  const joined = parts.join(zh ? '、' : ' · ');
+  const template = strings.balance_speech || (zh ? '报告大号猫猫，小鱼干和余额都在这里啦：{items}' : 'Quota and balance: {items}');
+  return template.replace('{items}', joined);
+}

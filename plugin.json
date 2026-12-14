@@ -3,7 +3,7 @@
   "name": "hagemi-pet-agy",
   "displayName": "Hagemi Pet",
   "description": "Hagemi (哈基米), a chibi Gemini catgirl who lives in your Antigravity window. She reacts to your agents, subagents, quota, reset times and the hour, and comments in English or Chinese with a configurable token budget.",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "logo": "assets/logo.png",
   "author": { "name": "KCFindstr", "url": "https://github.com/KCFindstr" },
   "homepage": "https://github.com/KCFindstr/hagemi-pet-agy",

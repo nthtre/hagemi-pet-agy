@@ -75,8 +75,21 @@ export function parseChatReply(text, language = 'en') {
 
 // One conversation as plain text, for a server that only takes a single prompt.
 function flatten(system, turns, language) {
-  const names = language === 'zhs' ? { user: '大号猫猫', model: '哈基米' } : { user: 'Big cat', model: 'Hagemi' };
-  return `${system}\n\n${turns.map(turn => `${names[turn.role]}: ${turn.text}`).join('\n')}\n${names.model}:`;
+  const zh = language === 'zhs';
+  const names = zh ? { user: '大号猫猫', model: '哈基米' } : { user: 'Big cat', model: 'Hagemi' };
+  const lines = [];
+  for (const turn of turns) {
+    if (turn.remark && (turn.remark.situation || turn.remark.facts?.length)) {
+      const parts = [];
+      if (turn.remark.situation) parts.push(turn.remark.situation);
+      if (turn.remark.facts?.length) parts.push(...turn.remark.facts);
+      lines.push(zh
+        ? `[哈基米说出下面这句吐槽时看到的摘要：${parts.join('；')}]`
+        : `[Context Hagemi saw when making the remark below: ${parts.join(' | ')}]`);
+    }
+    lines.push(`${names[turn.role]}: ${turn.text}`);
+  }
+  return `${system}\n\n${lines.join('\n')}\n${names.model}:`;
 }
 
 // agy's model names are its labels in lower case: "Gemini 4 Hydrogen (Low)" -> gemini-4-hydrogen-low.
@@ -128,7 +141,40 @@ export class Chat {
   }
 
   state() {
-    return { messages: this.messages.map(message => ({ ...message })), busy: this.busy, model: this.model };
+    return {
+      messages: this.messages.map(message => ({
+        ...message,
+        ...(message.remark ? { remark: { ...message.remark, facts: [...(message.remark.facts || [])] } } : {}),
+      })),
+      busy: this.busy,
+      model: this.model,
+    };
+  }
+
+  // Bring a past AI remark and the summary she saw into the thread so the user can follow up on it.
+  seedRemark(remark) {
+    const text = String(remark?.text || '').trim();
+    if (this.busy || !text) return null;
+    const remarkId = String(remark.id || '');
+    const last = this.messages.at(-1);
+    if (remarkId && last?.remarkId === remarkId) {
+      this.onChange(this.state());
+      return last;
+    }
+    this.add({
+      role: 'model',
+      text,
+      mood: remark.mood || null,
+      model: remark.model || null,
+      remarkId: remarkId || null,
+      remark: {
+        at: Number(remark.at) || this.now(),
+        situation: String(remark.situation || '').slice(0, 160),
+        facts: Array.isArray(remark.facts) ? remark.facts.filter(f => typeof f === 'string' && f).slice(0, 20) : [],
+      },
+    });
+    this.onChange(this.state());
+    return this.messages.at(-1);
   }
 
   clear() {
@@ -232,7 +278,11 @@ export class Chat {
   async ask(model, image, language, settings) {
     const system = systemPrompt({ language, personaExtra: settings.ai.personaExtra, facts: this.getFacts(language) });
     const turns = this.messages.filter(message => message.role === 'user' || message.role === 'model').slice(-HISTORY_LIMIT)
-      .map(message => ({ role: message.role, text: message.text || (language === 'zhs' ? '（看看我的屏幕）' : '(look at my screen)') }));
+      .map(message => ({
+        role: message.role,
+        text: message.text || (language === 'zhs' ? '（看看我的屏幕）' : '(look at my screen)'),
+        ...(message.remark ? { remark: message.remark } : {}),
+      }));
     const prompt = flatten(system, turns, language);
     let raw;
     if (!image) raw = (await this.ls.call('GetModelResponse', { model: model.id, prompt }, REPLY_TIMEOUT_MS)).response;
@@ -253,9 +303,22 @@ export class Chat {
   }
 
   async askCustom(ai, image, language) {
+    const zh = language === 'zhs';
     const system = systemPrompt({ language, personaExtra: ai.personaExtra, facts: this.getFacts(language) });
     const turns = this.messages.filter(message => message.role === 'user' || message.role === 'model').slice(-HISTORY_LIMIT)
-      .map(message => ({ role: message.role, text: message.text || (language === 'zhs' ? '（看看我的屏幕）' : '(look at my screen)') }));
+      .map(message => {
+        let text = message.text || (zh ? '（看看我的屏幕）' : '(look at my screen)');
+        if (message.remark && (message.remark.situation || message.remark.facts?.length)) {
+          const parts = [];
+          if (message.remark.situation) parts.push(message.remark.situation);
+          if (message.remark.facts?.length) parts.push(...message.remark.facts);
+          const note = zh
+            ? `[哈基米说出下面这句吐槽时看到的摘要：${parts.join('；')}]`
+            : `[Context Hagemi saw when making the remark below: ${parts.join(' | ')}]`;
+          text = `${note}\n${text}`;
+        }
+        return { role: message.role, text };
+      });
     if (image && turns.length && turns.at(-1).role === 'user') turns[turns.length - 1] = { ...turns.at(-1), image };
     const res = await this.callCustomApi({
       provider: ai.provider,

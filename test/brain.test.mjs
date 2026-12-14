@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Brain, Budget, ModelResolver } from '../sidecars/pet/lib/brain.mjs';
+import { Brain, Budget, ModelResolver, RECENT_TURNS_TOKEN_BUDGET, selectRecentTurns } from '../sidecars/pet/lib/brain.mjs';
+import { REACTIONS } from '../sidecars/pet/lib/director.mjs';
+import { estimateTokens } from '../sidecars/pet/lib/persona.mjs';
 import { DEFAULTS, sanitize } from '../sidecars/pet/lib/settings.mjs';
 
 function harness(overrides = {}) {
@@ -230,7 +232,7 @@ test('model names resolve loosely, preferring the cheap variant', async () => {
   assert.equal(models.resolve('nonexistent'), null);
 });
 
-test('custom API provider bypasses Antigravity LS and quota cutoff, and records API token usage', async () => {
+test('custom API provider bypasses Antigravity LS and quota cutoff, records usage, and returns remark metadata', async () => {
   const customCalls = [];
   const { brain, calls, said, budget } = harness({
     quotaLevel: 0.01,
@@ -247,6 +249,9 @@ test('custom API provider bypasses Antigravity LS and quota cutoff, and records 
   assert.equal(customCalls[0].model, 'deepseek-flash');
   assert.equal(result.ai, true);
   assert.equal(result.text, 'External API works, nya!');
+  assert.equal(result.model, 'deepseek-flash');
+  assert.ok(result.situation);
+  assert.ok(Array.isArray(result.facts) && result.facts.length > 0);
   assert.equal(said[0].ai, true);
   assert.equal(budget.usage.tokens, 321);
 });
@@ -280,4 +285,146 @@ test('missing custom API config falls back to scripted line and resetBackoff cle
   const recovered = await failing.brain.consider('turn_done_big', { ...context, title: 'third' });
   assert.equal(attempts, 2);
   assert.equal(recovered.ai, true);
+});
+
+test('a scripted bubble does not starve an AI-worthy moment right after it', async () => {
+  const { brain, calls, said, advance } = harness({ settings: { chattiness: 'chatty', ai: { minIntervalMin: 0.5 } } });
+  // Scripted (non-AI) bubble sets lastBubbleAt.
+  await brain.consider('turn_canceled', context);
+  assert.equal(said.length, 1);
+  assert.equal(said[0].ai, false);
+  // 5 seconds later (inside chatty's 20s bubble gap), an AI-eligible moment still gets through.
+  advance(5 / 60);
+  const second = await brain.consider('turn_done', { ...context, title: 'Next' });
+  assert.equal(second.ai, true);
+  assert.equal(modelCalls(calls).length, 1);
+  // Inside the gap right after an AI bubble, another non-urgent AI trigger waits.
+  advance(5 / 60);
+  const third = await brain.consider('turn_done_big', { ...context, title: 'TooSoon' });
+  assert.equal(third, null);
+});
+
+test('chatty mode with a 30-second AI interval fires consecutive AI comments every 35 seconds', async () => {
+  const { brain, calls, advance } = harness({ settings: { chattiness: 'chatty', ai: { minIntervalMin: 0.5, maxPerHour: 120 } } });
+  const a = await brain.consider('turn_done', { ...context, title: 'Step 1', toolCount: 2 });
+  assert.equal(a.ai, true);
+  advance(35 / 60);
+  const b = await brain.consider('turn_done', { ...context, title: 'Step 2', toolCount: 3 });
+  assert.equal(b.ai, true);
+  advance(40 / 60);
+  const c = await brain.consider('turn_progress', { ...context, title: 'Step 3', toolCount: 6, category: 'writing' });
+  assert.equal(c.ai, true);
+  assert.equal(modelCalls(calls).length, 3);
+});
+
+test('a 15-second AI interval drives consecutive turn_progress comments at 15-second cadence', async () => {
+  const { brain, calls, advance } = harness({ settings: { chattiness: 'normal', ai: { minIntervalMin: 0.25, maxPerHour: 240 } } });
+  const first = await brain.consider('turn_progress', { ...context, toolCount: 2, durationSec: 15, category: 'reading' });
+  assert.equal(first.ai, true);
+  assert.ok(first.facts.includes('Duration (sec): 15'));
+  advance(15 / 60);
+  const second = await brain.consider('turn_progress', { ...context, toolCount: 2, durationSec: 30, category: 'reading' });
+  assert.equal(second.ai, true);
+  advance(15 / 60);
+  const third = await brain.consider('turn_progress', { ...context, toolCount: 2, durationSec: 30, category: 'reading' });
+  assert.equal(third.ai, true, 'repeated mid-turn check-ins are not blocked by seen dedup');
+  assert.equal(modelCalls(calls).length, 3);
+});
+
+test('dedup expires after 30 minutes and does not block forced talk or idle musings', async () => {
+  const { brain, calls, advance } = harness({ settings: { chattiness: 'chatty', ai: { minIntervalMin: 0.5 } } });
+  await brain.consider('turn_done_big', context);
+  advance(31);
+  await brain.consider('turn_done_big', context);
+  assert.equal(modelCalls(calls).length, 2, 'same situation allowed again after 30 minutes');
+
+  advance(1);
+  await brain.consider('talk', context, { force: true, line: 'talk_offline' });
+  advance(1);
+  await brain.consider('talk', context, { force: true, line: 'talk_offline' });
+  assert.equal(modelCalls(calls).length, 4, 'forced double-clicks are not suppressed by seen dedup');
+
+  advance(5);
+  await brain.consider('idle_ponder', context);
+  advance(5);
+  await brain.consider('idle_ponder', context);
+  assert.equal(modelCalls(calls).length, 6, 'idle musings are not suppressed by seen dedup');
+});
+
+test('AI remarks return model and scrubbed context metadata, and every AI trigger has a situation label', async () => {
+  const { brain } = harness();
+  const result = await brain.consider('turn_done', { ...context, title: 'Fix bug', userText: 'help me', agentText: 'done' });
+  assert.equal(result.ai, true);
+  assert.equal(result.model, 'Gemini 4 Hydrogen (Low)');
+  assert.equal(result.language, 'en');
+  assert.match(result.situation, /finished/i);
+  assert.ok(result.facts.some(line => line.includes('Chat title: Fix bug')));
+
+  for (const [trigger, reaction] of Object.entries(REACTIONS)) {
+    if (!reaction.ai) continue;
+    for (const lang of ['en', 'zhs']) {
+      const { situation } = brain.describe(trigger, context, lang);
+      assert.notEqual(situation, trigger, `${lang} missing situation description for ${trigger}`);
+    }
+  }
+});
+
+test('selectRecentTurns keeps the latest user and agent turns inside a token budget', () => {
+  const turns = [
+    { role: 'user', text: 'First question about the database schema.' },
+    { role: 'agent', text: 'Checked migrations and found a missing index.' },
+    { role: 'user', text: 'Please add the index and keep sk-secret1234567890abcd out of logs.' },
+    { role: 'agent', text: 'A'.repeat(4000) },
+  ];
+  const en = selectRecentTurns(turns, { language: 'en', maxTokens: 220 });
+  assert.ok(en.some(line => line.startsWith('User: Please add the index')), 'latest user turn is never crowded out by a huge agent reply');
+  assert.ok(en.some(line => line.includes('[secret]')), 'secrets inside turns are scrubbed');
+  assert.ok(en.at(-1).startsWith('Agent: '), 'turns remain in chronological order');
+  assert.ok(estimateTokens(en.join('\n')) <= 220, `expected <= 220 tokens, got ${estimateTokens(en.join('\n'))}`);
+
+  const zhTurns = [
+    { role: 'user', text: '先帮我看看为什么侧边栏没有跟着切换语言' },
+    { role: 'agent', text: '我查到 changeSettings 没有调用 refreshPanes，所以被送走的侧边栏卡片停留在旧语言。' },
+    { role: 'user', text: '顺便把吐槽回看加上，投喂摘要要带最近几轮对话' },
+    { role: 'agent', text: '好'.repeat(1200) },
+  ];
+  const zhs = selectRecentTurns(zhTurns, { language: 'zhs', maxTokens: 300 });
+  assert.ok(zhs.some(line => line.startsWith('用户: 顺便把吐槽回看加上')), 'Chinese latest user turn survives huge reply');
+  assert.ok(zhs.at(-1).startsWith('代理: '), 'Chinese turns stay chronological');
+  assert.ok(estimateTokens(zhs.join('\n')) <= 300, `expected <= 300 tokens, got ${estimateTokens(zhs.join('\n'))}`);
+  assert.equal(RECENT_TURNS_TOKEN_BUDGET, 600);
+});
+
+test('describe uses recentTurns and recentTools under snippets, and withholds turns under titles/minimal', () => {
+  const recentTurns = [
+    { role: 'user', text: 'Check tests' },
+    { role: 'agent', text: 'All 219 tests pass.' },
+  ];
+  const full = harness();
+  const { facts } = full.brain.describe('turn_progress', { ...context, title: 'Ship it', recentTools: ['read_file', 'edit_file'], recentTurns }, 'en');
+  assert.ok(facts.includes('Recent tools: read_file, edit_file'));
+  assert.ok(facts.includes('User: Check tests'));
+  assert.ok(facts.includes('Agent: All 219 tests pass.'));
+
+  const titlesOnly = harness({ settings: { ai: { contextLevel: 'titles' } } });
+  const { facts: titleFacts } = titlesOnly.brain.describe('turn_progress', { ...context, title: 'Ship it', recentTurns }, 'en');
+  assert.ok(titleFacts.includes('Chat title: Ship it'));
+  assert.ok(!titleFacts.some(line => line.includes('Check tests')));
+});
+
+test('no other bubble slips in while an AI comment is on its way', async () => {
+  let release;
+  const { brain, said } = harness();
+  const call = brain.ls.call;
+  brain.ls.call = async (method, body) => {
+    if (method === 'GetModelResponse') await new Promise(resolve => { release = resolve; });
+    return call(method, body);
+  };
+  const pending = brain.consider('turn_done_big', context);
+  while (!release) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(await brain.consider('subagent_many', context), null);
+  release();
+  await pending;
+  assert.deepEqual(said.map(s => s.trigger), ['turn_done_big']);
+  assert.equal(said[0].ai, true);
 });

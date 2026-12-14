@@ -5,6 +5,8 @@ import { dirname } from 'node:path';
 export const DEFAULTS = Object.freeze({
   language: 'auto',
   size: 'm',
+  customSizePx: 0,
+  bubbleScale: 100,
   animation: 'balanced',
   followCursor: true,
   autoCheckUpdates: true,
@@ -21,6 +23,16 @@ export const DEFAULTS = Object.freeze({
   desktopPosition: null,
   desktopDisplay: null,
   quota: Object.freeze({ lowAt: 0.25, criticalAt: 0.1, resetSoonMin: 20 }),
+  balance: Object.freeze({
+    enabled: false,
+    provider: 'auto',
+    label: 'API',
+    baseUrl: '',
+    apiKey: '',
+    currency: '¥',
+    jsonPath: '',
+    pollIntervalMin: 15,
+  }),
   ai: Object.freeze({
     enabled: true,
     provider: 'antigravity',
@@ -54,7 +66,16 @@ const httpUrl = (value, fallback) => {
   if (!trimmed) return '';
   return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed.replace(/\/+$/, '') : fallback;
 };
+const customSizePx = (value, fallback) => {
+  if (value === null || value === 0) return 0;
+  if (typeof value === 'string' && !value.trim()) return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return parsed <= 0 ? 0 : Math.round(Math.min(500, Math.max(80, parsed)));
+};
 export const MAX_MODELS = 8;
+export const MIN_INTERVAL_SEC = 10;
+export const MIN_INTERVAL_MIN = MIN_INTERVAL_SEC / 60;
 // Model names in order, each once; an empty or unreadable list keeps what was there.
 const names = (value, fallback) => {
   if (!Array.isArray(value)) return fallback;
@@ -95,10 +116,12 @@ function changedFrom(defaults, value) {
 }
 
 export function sanitize(input = {}, base = DEFAULTS) {
-  const quota = input.quota || {}, ai = input.ai || {};
+  const quota = input.quota || {}, balance = input.balance || {}, ai = input.ai || {};
   return {
     language: oneOf(input.language, ['auto', 'en', 'zhs'], base.language),
     size: oneOf(input.size, ['xs', 's', 'm', 'l', 'xl'], base.size),
+    customSizePx: customSizePx(input.customSizePx, base.customSizePx),
+    bubbleScale: Math.round(number(input.bubbleScale, 60, 180, base.bubbleScale)),
     animation: oneOf(input.animation, ['smooth', 'balanced', 'saver'], base.animation),
     followCursor: bool(input.followCursor, base.followCursor),
     autoCheckUpdates: bool(input.autoCheckUpdates, base.autoCheckUpdates),
@@ -118,6 +141,16 @@ export function sanitize(input = {}, base = DEFAULTS) {
       criticalAt: number(quota.criticalAt, 0.005, 0.5, base.quota.criticalAt),
       resetSoonMin: number(quota.resetSoonMin, 1, 180, base.quota.resetSoonMin),
     },
+    balance: {
+      enabled: bool(balance.enabled, base.balance.enabled),
+      provider: oneOf(balance.provider, ['auto', 'deepseek', 'openai_billing', 'custom_json'], base.balance.provider),
+      label: typeof balance.label === 'string' ? (balance.label.trim().slice(0, 24) || DEFAULTS.balance.label) : base.balance.label,
+      baseUrl: typeof balance.baseUrl === 'string' ? balance.baseUrl.trim().slice(0, 300) : base.balance.baseUrl,
+      apiKey: typeof balance.apiKey === 'string' ? balance.apiKey.trim().slice(0, 300) : base.balance.apiKey,
+      currency: typeof balance.currency === 'string' ? (balance.currency.trim().slice(0, 6) || DEFAULTS.balance.currency) : base.balance.currency,
+      jsonPath: typeof balance.jsonPath === 'string' ? balance.jsonPath.trim().slice(0, 120) : base.balance.jsonPath,
+      pollIntervalMin: Math.round(number(balance.pollIntervalMin, 1, 1440, base.balance.pollIntervalMin)),
+    },
     ai: {
       enabled: bool(ai.enabled, base.ai.enabled),
       provider: oneOf(ai.provider, ['antigravity', 'openai', 'anthropic', 'gemini'], base.ai.provider),
@@ -126,10 +159,10 @@ export function sanitize(input = {}, base = DEFAULTS) {
       apiBaseUrl: httpUrl(ai.apiBaseUrl, base.ai.apiBaseUrl),
       apiKey: typeof ai.apiKey === 'string' ? ai.apiKey.trim().slice(0, 300) : base.ai.apiKey,
       apiModel: typeof ai.apiModel === 'string' ? ai.apiModel.trim().slice(0, 120) : base.ai.apiModel,
-      minIntervalMin: number(ai.minIntervalMin, 1, 1440, base.ai.minIntervalMin),
-      maxPerHour: number(ai.maxPerHour, 0, 60, base.ai.maxPerHour),
-      maxPerDay: number(ai.maxPerDay, 0, 500, base.ai.maxPerDay),
-      dailyTokenBudget: number(ai.dailyTokenBudget, 0, 500000, base.ai.dailyTokenBudget),
+      minIntervalMin: number(ai.minIntervalMin, MIN_INTERVAL_MIN, 1440, base.ai.minIntervalMin),
+      maxPerHour: Math.round(number(ai.maxPerHour, 0, 360, base.ai.maxPerHour)),
+      maxPerDay: Math.round(number(ai.maxPerDay, 0, 3000, base.ai.maxPerDay)),
+      dailyTokenBudget: number(ai.dailyTokenBudget, 0, 2000000, base.ai.dailyTokenBudget),
       pauseBelowQuota: number(ai.pauseBelowQuota, 0, 1, base.ai.pauseBelowQuota),
       contextLevel: oneOf(ai.contextLevel, ['minimal', 'titles', 'snippets'], base.ai.contextLevel),
       onlyWhenFocused: bool(ai.onlyWhenFocused, base.ai.onlyWhenFocused),
@@ -147,7 +180,7 @@ export class SettingsStore {
   }
 
   patch(change = {}) {
-    const merged = { ...this.value, ...change, quota: { ...this.value.quota, ...change.quota }, ai: { ...this.value.ai, ...change.ai } };
+    const merged = { ...this.value, ...change, quota: { ...this.value.quota, ...change.quota }, balance: { ...this.value.balance, ...change.balance }, ai: { ...this.value.ai, ...change.ai } };
     this.value = sanitize(merged, this.value);
     this.save();
     return this.value;

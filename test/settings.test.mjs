@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { DEFAULTS, sanitize, SettingsStore } from '../sidecars/pet/lib/settings.mjs';
+import { DEFAULTS, MIN_INTERVAL_MIN, sanitize, SettingsStore } from '../sidecars/pet/lib/settings.mjs';
 
 test('defaults match the promises in the README', () => {
   assert.deepEqual(DEFAULTS.ai.models, ['Gemini 4 Hydrogen (Low)']);
@@ -68,7 +68,7 @@ test('junk input cannot break her', () => {
   assert.equal(value.language, 'auto');
   assert.equal(value.size, 'm');
   assert.equal(value.ai.maxPerDay, DEFAULTS.ai.maxPerDay);
-  assert.equal(value.ai.minIntervalMin, 1);
+  assert.equal(value.ai.minIntervalMin, MIN_INTERVAL_MIN);
   assert.equal(value.ai.contextLevel, DEFAULTS.ai.contextLevel);
   assert.deepEqual(value.ai.models, DEFAULTS.ai.models);
   assert.equal(value.ai.fallbackToOthers, true);
@@ -147,4 +147,43 @@ test('custom API settings are validated and persisted', () => {
   assert.equal(reloaded.value.ai.apiBaseUrl, 'https://api.deepseek.com');
   assert.equal(reloaded.value.ai.apiKey, 'sk-ds');
   assert.equal(reloaded.value.ai.apiModel, 'deepseek-flash');
+});
+
+test('customSizePx, bubbleScale, and balance settings sanitize and merge cleanly', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  const store = new SettingsStore(file);
+  store.patch({ customSizePx: 40, balance: { enabled: true, label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/' } });
+  assert.equal(store.value.customSizePx, 80);
+
+  assert.equal(store.value.balance.enabled, true);
+  assert.equal(store.value.balance.label, 'DeepSeek');
+  assert.equal(store.value.balance.pollIntervalMin, 15);
+
+  store.patch({ customSizePx: 999, balance: { pollIntervalMin: 5 } });
+  assert.equal(store.value.customSizePx, 500);
+  assert.equal(store.value.balance.label, 'DeepSeek', 'nested balance fields survive partial updates');
+  assert.equal(store.value.balance.pollIntervalMin, 5);
+
+  store.patch({ customSizePx: 0, bubbleScale: 145 });
+  assert.equal(store.value.customSizePx, 0);
+  assert.equal(store.value.bubbleScale, 145);
+  assert.equal(sanitize({ bubbleScale: 20 }).bubbleScale, 60);
+  assert.equal(sanitize({ bubbleScale: 300 }).bubbleScale, 180);
+  assert.equal(sanitize({ bubbleScale: 'bad' }).bubbleScale, 100);
+  assert.equal(sanitize({ customSizePx: 'bad', balance: { provider: 'unknown' } }).customSizePx, 0);
+
+  assert.equal(sanitize({ balance: { provider: 'unknown' } }).balance.provider, 'auto');
+});
+
+test('aggressive AI cadence settings allow 10–15 second intervals and higher caps', () => {
+  const fifteen = sanitize({ ai: { minIntervalMin: 0.25, maxPerHour: 240, maxPerDay: 2000, dailyTokenBudget: 1000000 } });
+  assert.equal(fifteen.ai.minIntervalMin, 0.25);
+  assert.equal(fifteen.ai.maxPerHour, 240);
+  assert.equal(fifteen.ai.maxPerDay, 2000);
+  assert.equal(fifteen.ai.dailyTokenBudget, 1000000);
+  const capped = sanitize({ ai: { minIntervalMin: 0.05, maxPerHour: 999, maxPerDay: 9999, dailyTokenBudget: 9999999 } });
+  assert.equal(capped.ai.minIntervalMin, MIN_INTERVAL_MIN);
+  assert.equal(capped.ai.maxPerHour, 360);
+  assert.equal(capped.ai.maxPerDay, 3000);
+  assert.equal(capped.ai.dailyTokenBudget, 2000000);
 });

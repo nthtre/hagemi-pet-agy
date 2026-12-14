@@ -247,7 +247,7 @@ test('one message at a time, and empty ones are ignored', async () => {
   assert.deepEqual(chat.state().messages, []);
 });
 
-test('custom API chat sends multi-turn messages directly without touching Antigravity LS', async () => {
+test('custom API chat sends multi-turn messages and seeded remark context directly without touching Antigravity LS', async () => {
   const seen = [];
   const { chat, calls } = harness({
     aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', apiModel: 'deepseek-flash' },
@@ -257,6 +257,15 @@ test('custom API chat sends multi-turn messages directly without touching Antigr
     },
   });
   assert.equal(chat.state().model, 'deepseek-flash');
+  chat.seedRemark({
+    id: 'rem-ds',
+    at: 123,
+    situation: 'A big agent task just finished',
+    facts: ['Chat title: Upgrade v0.2.6'],
+    text: 'Shipped it!',
+    mood: 'happy',
+    model: 'deepseek-flash',
+  });
   await chat.send({ text: 'hello' });
   await chat.send({ text: 'second turn' });
   assert.equal(calls.length, 0);
@@ -264,7 +273,8 @@ test('custom API chat sends multi-turn messages directly without touching Antigr
   assert.equal(seen[1].provider, 'openai');
   assert.equal(seen[1].model, 'deepseek-flash');
   assert.match(seen[1].system, /Hagemi/);
-  assert.deepEqual(seen[1].messages, [
+  assert.match(seen[1].messages[0].text, /\[Context Hagemi saw when making the remark below: A big agent task just finished \| Chat title: Upgrade v0\.2\.6\]\nShipped it!/);
+  assert.deepEqual(seen[1].messages.slice(1), [
     { role: 'user', text: 'hello' },
     { role: 'model', text: 'DeepSeek meow!' },
     { role: 'user', text: 'second turn' },
@@ -301,4 +311,32 @@ test('custom API chat reports config, auth, rate, and unsupported-vision errors 
   });
   await rateLimited.chat.send({ text: 'hi' });
   assert.equal(rateLimited.chat.state().messages.at(-1).key, 'chat_error_custom_rate');
+});
+
+test('seeding a past AI remark brings its text and context summary into follow-up chat prompts', async () => {
+  const { chat, calls, changes } = harness();
+  const remark = {
+    id: 'rem-1',
+    at: 123456,
+    situation: 'A big agent task just finished',
+    facts: ['Chat title: Refactor auth', 'Tool calls: 12'],
+    text: 'Twelve tools and zero crashes, nya!',
+    mood: 'smug',
+    model: 'Gemini 4 Hydrogen (Low)',
+  };
+
+  const seeded = chat.seedRemark(remark);
+  assert.equal(seeded.role, 'model');
+  assert.equal(seeded.remarkId, 'rem-1');
+  assert.deepEqual(seeded.remark.facts, ['Chat title: Refactor auth', 'Tool calls: 12']);
+  assert.equal(changes.length, 1);
+
+  // Clicking reply twice on the same remark does not duplicate the last message.
+  chat.seedRemark(remark);
+  assert.equal(chat.state().messages.length, 1);
+
+  await chat.send({ text: 'Wait, which file took the longest?' });
+  const prompt = calls.at(-1).body.prompt;
+  assert.match(prompt, /\[Context Hagemi saw when making the remark below: A big agent task just finished \| Chat title: Refactor auth \| Tool calls: 12\]/);
+  assert.match(prompt, /Hagemi: Twelve tools and zero crashes, nya!\nBig cat: Wait, which file took the longest\?\nHagemi:$/);
 });

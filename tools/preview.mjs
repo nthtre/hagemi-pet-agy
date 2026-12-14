@@ -41,6 +41,7 @@ window.__hagemiCall = json => {
   if (m.type === 'update_check') { demoUpdate('checking'); setTimeout(() => demoUpdate('available'), 700); return; }
   if (m.type === 'update_install') { demoUpdate('installing'); setTimeout(() => demoUpdate('installed'), 1200); return; }
   if (m.type === 'panelOpened') { window.__hagemiPet?.receive({ t: 'update', update: { ...updateDemo } }); window.__hagemiPet?.receive({ t: 'desktop', desktop: { ...deskDemo } }); return; }
+  if (m.type === 'query_balance') { window.__hagemiPet?.receive({ t: 'balance_report', rows: [{ kind: 'head', label: 'Gemini models' }, { label: '5h', level: 0.82, value: '82% (demo)' }, { label: 'Weekly', level: 0.60, value: '60% (demo)' }, { kind: 'head', label: 'API balance' }, { label: 'API (demo)', value: '$12.34' }], updatedAt: Date.now() }); return; }
   if (m.type === 'chat_send') { chatSend(m); return; }
   if (m.type === 'chat_clear') { chatDemo.messages = []; pushChat(); return; }
   if (m.type === 'chat_model') { demoModels = [m.model, ...demoModels.filter(name => name !== m.model)]; chatDemo.model = m.model; window.__hagemiPet?.receive({ t: 'settings', settings: { ai: { ...defaults.ai, models: demoModels } } }); pushChat(); return; }
