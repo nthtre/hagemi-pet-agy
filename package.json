@@ -16,6 +16,7 @@
     "uninstall:local": "node tools/install-local.mjs --uninstall",
     "build:rig": "python tools/build_rig.py",
     "build:under": "python tools/inpaint_under.py",
+    "build:desktop-win": "node scripts/build-desktop-win.mjs",
     "media": "node tools/readme-media.mjs"
   }
 }

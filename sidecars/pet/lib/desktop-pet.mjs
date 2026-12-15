@@ -4,7 +4,7 @@
 // so closing Antigravity, disabling the plugin or an update restart never strands her.
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { DESKTOP_APP_DIR, findElectron, installElectron } from './electron-setup.mjs';
+import { DESKTOP_APP_DIR, findElectron, findNativeHost, installElectron } from './electron-setup.mjs';
 
 // What Electron inherits: the desktop session it needs, none of the host's secrets, and never the
 // switch (ELECTRON_RUN_AS_NODE, set for sidecars run by Antigravity's own Electron) that would
@@ -26,9 +26,9 @@ const CRASH_WINDOW_MS = 2 * 60000, MAX_CRASHES = 3, LOG_LINES = 60;
 export class DesktopPet {
   constructor({
     runtimeDir, dataDir, scriptPath, appDir = DESKTOP_APP_DIR, getSettings, log = () => {}, onChange = () => {},
-    spawnFn = spawn, find = findElectron, install = installElectron, platform = process.platform, env = process.env, hostPid = process.pid, now = Date.now,
+    spawnFn = spawn, find = findElectron, findNative = findNativeHost, install = installElectron, platform = process.platform, env = process.env, hostPid = process.pid, now = Date.now,
   }) {
-    Object.assign(this, { runtimeDir, dataDir, scriptPath, appDir, getSettings, log, onChange, spawnFn, find, install, platform, env, hostPid, now });
+    Object.assign(this, { runtimeDir, dataDir, scriptPath, appDir, getSettings, log, onChange, spawnFn, find, findNative, install, platform, env, hostPid, now });
     this.port = 0;
     this.token = '';
     this.child = null;
@@ -40,7 +40,8 @@ export class DesktopPet {
     this.error = '';
   }
 
-  executable() { return this.find({ runtimeDir: this.runtimeDir, appDir: this.appDir, env: this.env, platform: this.platform }); }
+  nativeExecutable() { return this.findNative({ appDir: this.appDir, env: this.env, platform: this.platform }); }
+  executable() { return this.nativeExecutable() || this.find({ runtimeDir: this.runtimeDir, appDir: this.appDir, env: this.env, platform: this.platform }); }
   get supported() { return !!this.port && ['win32', 'darwin', 'linux'].includes(this.platform); }
   get wanted() { return this.supported && !!this.getSettings().desktopFloat && !this.installing && !this.gaveUp; }
 
@@ -59,9 +60,10 @@ export class DesktopPet {
   }
 
   start() {
-    const executable = this.executable();
+    const native = this.nativeExecutable();
+    const executable = native || this.find({ runtimeDir: this.runtimeDir, appDir: this.appDir, env: this.env, platform: this.platform });
     if (!executable || this.child) return;
-    const args = [...(this.platform === 'linux' ? ['--ozone-platform=x11'] : []), this.appDir];
+    const args = native ? [] : [...(this.platform === 'linux' ? ['--ozone-platform=x11'] : []), this.appDir];
     const env = desktopEnvironment(this.env, {
       HAGEMI_PANEL_PORT: String(this.port), HAGEMI_PANEL_TOKEN: this.token, HAGEMI_HOST_PID: String(this.hostPid),
       HAGEMI_DATA_DIR: this.dataDir, HAGEMI_DESKTOP_DISPLAY: String(this.getSettings().desktopDisplay ?? ''),
@@ -94,7 +96,7 @@ export class DesktopPet {
       if (!child.stopping) { this.log(`desktop: exited (${signal || code})`); this.crashed(); }
       this.onChange();
     });
-    this.log(`desktop: floating window started (${executable})`);
+    this.log(`desktop: floating window started (${native ? 'webview2 ' : ''}${executable})`);
     this.onChange();
   }
 

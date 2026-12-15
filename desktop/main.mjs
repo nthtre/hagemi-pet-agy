@@ -19,6 +19,10 @@ const dataDir = process.env.HAGEMI_DATA_DIR;
 const SHORTCUTS = ['Control+Alt+H', 'Control+Alt+Shift+H'];
 let shortcut = '';
 const CAPTURE_WIDTH = 1920;
+// Keep WS_EX_LAYERED active with alpha < 255 on Windows even when setIgnoreMouseEvents(false)
+// strips WS_EX_TRANSPARENT, so Chromium's NativeWindowOcclusionTrackerWin never treats this
+// full-workArea transparent window as an opaque occluder covering browsers underneath.
+const NORMAL_OPACITY = process.platform === 'win32' ? 254 / 255 : 1;
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('HAGEMI_PANEL_PORT is missing: the sidecar starts this window, not you.');
@@ -90,6 +94,7 @@ function create() {
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
+  if (NORMAL_OPACITY < 1) win.setOpacity(NORMAL_OPACITY);
   if (process.platform === 'darwin') win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   // The page learns where the cursor is from pollCursor below, so mouse moves are not forwarded:
   // on Windows that would hook every mouse event in the system.
@@ -175,7 +180,7 @@ ipcMain.handle('hagemi:capture', async event => {
     console.error(`capture failed: ${error.message}`);
     return null;
   } finally {
-    if (alive()) { if (!hide) win.setOpacity(1); else if (shown) win.showInactive(); }
+    if (alive()) { if (!hide) win.setOpacity(NORMAL_OPACITY); else if (shown) win.showInactive(); }
   }
 });
 

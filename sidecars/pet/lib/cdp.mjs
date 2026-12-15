@@ -116,6 +116,7 @@ export class RendererBridge {
     session.origin = new URL(target.url).origin;
     await session.command('Page.enable');
     await session.command('Runtime.enable');
+    if (this.paused || this.stopped) { session.close(); return null; }
     await this.mount(session);
     return session;
   }
@@ -198,18 +199,23 @@ export class RendererBridge {
         return;
       }
       const targets = await this.targets();
+      if (this.paused || this.stopped) return;
       const urls = new Set(targets.map(t => t.webSocketDebuggerUrl));
       for (const [url, session] of this.sessions) if (!urls.has(url)) session.close();
       for (const target of targets) {
+        if (this.paused || this.stopped) break;
         const session = this.sessions.get(target.webSocketDebuggerUrl);
         if (session) continue;
         const attached = await this.attach(target);
+        if (this.paused || this.stopped) { attached?.close(); break; }
         if (attached) this.sessions.set(target.webSocketDebuggerUrl, attached);
       }
       for (const session of this.sessions.values()) {
+        if (this.paused || this.stopped) break;
         if (session.closed) continue;
         if (!session.contextId) await this.mount(session);
       }
+      if (this.paused || this.stopped) return;
       this.health = { state: this.sessions.size ? 'mounted' : 'waiting', windows: this.sessions.size };
     } catch (error) {
       // The app closing the port drops every window with it.
@@ -217,8 +223,14 @@ export class RendererBridge {
       if (this.health.message !== error.message) this.log(`renderer: ${error.message}`);
       this.health = { state: 'retrying', windows: this.sessions.size, message: error.message };
     } finally {
+      const needsPauseCleanup = this.paused && !this.stopped && (this.sessions.size > 0 || this.health.state !== 'paused');
       this.busy = false;
-      if (this.sessions.size !== this.reported) { this.reported = this.sessions.size; this.onWindows(this.sessions.size); }
+      if (needsPauseCleanup) {
+        void this.tick();
+      } else if (this.sessions.size !== this.reported) {
+        this.reported = this.sessions.size;
+        this.onWindows(this.sessions.size);
+      }
     }
   }
 

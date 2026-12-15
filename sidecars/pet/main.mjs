@@ -725,15 +725,24 @@ for (const timer of timers) timer.unref?.();
 pollModel().then(pollQuota);
 if (settings.value.balance.enabled) pollBalance();
 monitor.start();
-bridge.start();
-panel?.start().then(port => {
-  log(`side pane on 127.0.0.1:${port}`);
-  // The desktop window reaches her through the same loopback server and token.
-  desktop.port = port;
-  desktop.token = panelToken;
-  desktop.sync();
-  placeHer();
-}).catch(error => log(`side pane unavailable: ${error.message}`));
+if (panel) {
+  // Wait for panel + desktop placement before starting CDP so we never mount a second pet
+  // inside the app window while the floating desktop host is starting up.
+  panel.start().then(port => {
+    log(`side pane on 127.0.0.1:${port}`);
+    // The desktop window reaches her through the same loopback server and token.
+    desktop.port = port;
+    desktop.token = panelToken;
+    desktop.sync();
+    placeHer();
+    bridge.start();
+  }).catch(error => {
+    log(`side pane unavailable: ${error.message}`);
+    bridge.start();
+  });
+} else {
+  bridge.start();
+}
 // Setup may also happen from a terminal (scripts/setup-desktop.mjs): notice when it is done.
 timers.push(setInterval(() => { const before = desktop.status().installed; desktop.sync(); if (desktop.status().installed !== before) placeHer(); }, 10000));
 timers.at(-1).unref?.();
