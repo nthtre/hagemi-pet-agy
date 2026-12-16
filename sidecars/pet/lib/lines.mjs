@@ -710,7 +710,7 @@ export const UI = {
     ai_enabled: "使用 AI 生成吐槽",
     ai_provider: "AI 来源",
     ai_provider_antigravity: "Antigravity 内置",
-    ai_provider_openai: "自定义 OpenAI 兼容（如 DeepSeek）",
+    ai_provider_openai: "自定义 OpenAI 兼容",
     ai_provider_anthropic: "自定义 Anthropic",
     ai_provider_gemini: "自定义 Gemini",
     ai_apiBaseUrl: "API 地址",
