@@ -133,21 +133,61 @@ test('the model list is kept in order, each name once, and saved as a whole', ()
   assert.deepEqual(new SettingsStore(file).value.ai.models, ['Gemini 4 Neon (Medium)', 'Gemini 4 Hydrogen (Low)']);
 });
 
-test('custom API settings are validated and persisted', () => {
-  const bad = sanitize({ ai: { provider: 'unknown', apiBaseUrl: 'ftp://evil.local', apiKey: '  sk-test  ', apiModel: '  deepseek-flash  ' } });
+test('custom API settings are stored per provider, preserve invalid URLs for UI validation, and migrate legacy flat fields', () => {
+  const bad = sanitize({
+    ai: {
+      provider: 'unknown',
+      custom: {
+        openai: { baseUrl: 'localhost:11434/v1', apiKey: '  sk-test  ', model: '  deepseek-flash  ' },
+      },
+    },
+  });
   assert.equal(bad.ai.provider, 'antigravity');
-  assert.equal(bad.ai.apiBaseUrl, '');
-  assert.equal(bad.ai.apiKey, 'sk-test');
-  assert.equal(bad.ai.apiModel, 'deepseek-flash');
+  assert.equal(bad.ai.custom.openai.baseUrl, 'localhost:11434/v1', 'non-http URL is kept so validation can surface an error instead of falling back to OpenAI');
+  assert.equal(bad.ai.custom.openai.apiKey, 'sk-test');
+  assert.equal(bad.ai.custom.openai.model, 'deepseek-flash');
+  assert.equal(bad.ai.custom.anthropic.apiKey, '', 'other providers remain isolated');
 
   const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
   const store = new SettingsStore(file);
-  store.patch({ ai: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com/', apiKey: 'sk-ds', apiModel: 'deepseek-flash' } });
+  store.patch({
+    ai: {
+      provider: 'openai',
+      custom: {
+        openai: { baseUrl: 'https://api.deepseek.com/', apiKey: 'sk-ds', model: 'deepseek-flash' },
+      },
+    },
+  });
+  store.patch({
+    ai: {
+      provider: 'anthropic',
+      custom: {
+        anthropic: { apiKey: 'sk-ant', model: 'claude-haiku-5-5' },
+      },
+    },
+  });
+  // Partial patch on one provider does not wipe its other fields or other providers.
+  store.patch({ ai: { custom: { openai: { model: 'gpt-5.4-nano' } } } });
   const reloaded = new SettingsStore(file);
-  assert.equal(reloaded.value.ai.provider, 'openai');
-  assert.equal(reloaded.value.ai.apiBaseUrl, 'https://api.deepseek.com');
-  assert.equal(reloaded.value.ai.apiKey, 'sk-ds');
-  assert.equal(reloaded.value.ai.apiModel, 'deepseek-flash');
+  assert.equal(reloaded.value.ai.provider, 'anthropic');
+  assert.equal(reloaded.value.ai.custom.openai.baseUrl, 'https://api.deepseek.com');
+  assert.equal(reloaded.value.ai.custom.openai.apiKey, 'sk-ds');
+  assert.equal(reloaded.value.ai.custom.openai.model, 'gpt-5.4-nano');
+  assert.equal(reloaded.value.ai.custom.anthropic.apiKey, 'sk-ant');
+  assert.equal(reloaded.value.ai.custom.anthropic.model, 'claude-haiku-5-5');
+  assert.equal(reloaded.value.ai.custom.gemini.apiKey, '');
+
+  // Legacy flat fields migrate only into the provider they were saved under.
+  const legacyFile = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  writeFileSync(legacyFile, JSON.stringify({
+    version: 2,
+    ai: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com/', apiKey: 'sk-legacy', apiModel: 'deepseek-flash' },
+  }));
+  const migrated = new SettingsStore(legacyFile);
+  assert.equal(migrated.value.ai.custom.openai.baseUrl, 'https://api.deepseek.com');
+  assert.equal(migrated.value.ai.custom.openai.apiKey, 'sk-legacy');
+  assert.equal(migrated.value.ai.custom.openai.model, 'deepseek-flash');
+  assert.equal(migrated.value.ai.custom.anthropic.apiKey, '');
 });
 
 test('customSizePx, bubbleScale, and balance settings sanitize and merge cleanly', () => {

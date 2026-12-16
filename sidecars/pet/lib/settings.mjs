@@ -1,6 +1,7 @@
 // User settings: validated on the way in, so a hand-edited or stale file can never break her.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { CUSTOM_PROVIDERS } from './custom-api.mjs';
 
 export const DEFAULTS = Object.freeze({
   language: 'auto',
@@ -41,9 +42,12 @@ export const DEFAULTS = Object.freeze({
     models: Object.freeze(['Gemini 4 Hydrogen (Low)']),
     // Once every listed model has failed, other Gemini models with quota may still answer.
     fallbackToOthers: true,
-    apiBaseUrl: '',
-    apiKey: '',
-    apiModel: '',
+    // Saved per provider so switching AI sources never sends a key to the wrong endpoint.
+    custom: Object.freeze({
+      openai: Object.freeze({ baseUrl: '', apiKey: '', model: '' }),
+      anthropic: Object.freeze({ baseUrl: '', apiKey: '', model: '' }),
+      gemini: Object.freeze({ baseUrl: '', apiKey: '', model: '' }),
+    }),
     minIntervalMin: 2,
     maxPerHour: 30,
     maxPerDay: 300,
@@ -61,11 +65,11 @@ const number = (value, low, high, fallback) => {
   return Number.isFinite(parsed) ? Math.min(high, Math.max(low, parsed)) : fallback;
 };
 const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
-const httpUrl = (value, fallback) => {
+const customBaseUrl = (value, fallback) => {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim().slice(0, 300);
   if (!trimmed) return '';
-  return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed.replace(/\/+$/, '') : fallback;
+  return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed.replace(/\/+$/, '') : trimmed;
 };
 const customSizePx = (value, fallback) => {
   if (value === null || value === 0) return 0;
@@ -99,6 +103,24 @@ function migrate(saved) {
   if (typeof ai.model === 'string' && !Array.isArray(ai.models) && !RETIRED_MODELS.includes(ai.model)) ai.models = [ai.model];
   delete ai.model;
   if (Array.isArray(ai.models)) ai.models = ai.models.filter(name => !RETIRED_MODELS.includes(name));
+  // Legacy flat custom-API fields: move only to the provider they were saved under.
+  if (ai.apiBaseUrl !== undefined || ai.apiKey !== undefined || ai.apiModel !== undefined) {
+    if (CUSTOM_PROVIDERS.includes(ai.provider)) {
+      const existing = ai.custom && typeof ai.custom === 'object' ? ai.custom : {};
+      const entry = existing[ai.provider] && typeof existing[ai.provider] === 'object' ? existing[ai.provider] : {};
+      ai.custom = {
+        ...existing,
+        [ai.provider]: {
+          baseUrl: entry.baseUrl ?? ai.apiBaseUrl,
+          apiKey: entry.apiKey ?? ai.apiKey,
+          model: entry.model ?? ai.apiModel,
+        },
+      };
+    }
+    delete ai.apiBaseUrl;
+    delete ai.apiKey;
+    delete ai.apiModel;
+  }
   if (!(saved.version >= SETTINGS_VERSION)) for (const [key, value] of Object.entries(V1_AI_DEFAULTS)) if (ai[key] === value) delete ai[key];
   return { ...saved, ai };
 }
@@ -118,6 +140,17 @@ function changedFrom(defaults, value) {
 
 export function sanitize(input = {}, base = DEFAULTS) {
   const quota = input.quota || {}, balance = input.balance || {}, ai = input.ai || {};
+  const customInput = ai.custom && typeof ai.custom === 'object' ? ai.custom : {};
+  const custom = {};
+  for (const name of CUSTOM_PROVIDERS) {
+    const entry = customInput[name] && typeof customInput[name] === 'object' ? customInput[name] : {};
+    const baseEntry = base.ai?.custom?.[name] || DEFAULTS.ai.custom[name];
+    custom[name] = {
+      baseUrl: customBaseUrl(entry.baseUrl, baseEntry.baseUrl),
+      apiKey: typeof entry.apiKey === 'string' ? entry.apiKey.trim().slice(0, 300) : baseEntry.apiKey,
+      model: typeof entry.model === 'string' ? entry.model.trim().slice(0, 120) : baseEntry.model,
+    };
+  }
   return {
     language: oneOf(input.language, ['auto', 'en', 'zhs'], base.language),
     size: oneOf(input.size, ['xs', 's', 'm', 'l', 'xl'], base.size),
@@ -155,12 +188,10 @@ export function sanitize(input = {}, base = DEFAULTS) {
     },
     ai: {
       enabled: bool(ai.enabled, base.ai.enabled),
-      provider: oneOf(ai.provider, ['antigravity', 'openai', 'anthropic', 'gemini'], base.ai.provider),
+      provider: oneOf(ai.provider, ['antigravity', ...CUSTOM_PROVIDERS], base.ai.provider),
       models: names(ai.models, [...base.ai.models]),
       fallbackToOthers: bool(ai.fallbackToOthers, base.ai.fallbackToOthers),
-      apiBaseUrl: httpUrl(ai.apiBaseUrl, base.ai.apiBaseUrl),
-      apiKey: typeof ai.apiKey === 'string' ? ai.apiKey.trim().slice(0, 300) : base.ai.apiKey,
-      apiModel: typeof ai.apiModel === 'string' ? ai.apiModel.trim().slice(0, 120) : base.ai.apiModel,
+      custom,
       minIntervalMin: number(ai.minIntervalMin, MIN_INTERVAL_MIN, 1440, base.ai.minIntervalMin),
       maxPerHour: Math.round(number(ai.maxPerHour, 0, 360, base.ai.maxPerHour)),
       maxPerDay: Math.round(number(ai.maxPerDay, 0, 3000, base.ai.maxPerDay)),
@@ -182,7 +213,17 @@ export class SettingsStore {
   }
 
   patch(change = {}) {
-    const merged = { ...this.value, ...change, quota: { ...this.value.quota, ...change.quota }, balance: { ...this.value.balance, ...change.balance }, ai: { ...this.value.ai, ...change.ai } };
+    const custom = {};
+    for (const name of CUSTOM_PROVIDERS) {
+      custom[name] = { ...this.value.ai.custom[name], ...change.ai?.custom?.[name] };
+    }
+    const merged = {
+      ...this.value,
+      ...change,
+      quota: { ...this.value.quota, ...change.quota },
+      balance: { ...this.value.balance, ...change.balance },
+      ai: { ...this.value.ai, ...change.ai, custom },
+    };
     this.value = sanitize(merged, this.value);
     this.save();
     return this.value;

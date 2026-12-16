@@ -118,7 +118,7 @@ She follows Antigravity's language by default, or you can pick one.
 
 Right-click her and choose **💬 Chat with Hagemi…**. Ask about your quota, your agents, or nothing in particular. She remembers the last 20 messages until you clear the chat. While she thinks she strikes a thinking pose, and she hops when she answers.
 
-- **It uses your Antigravity models,** so there is no API key. She tries the models in your list (**Settings → AI**) in order. If one is out of quota, rate-limited or overloaded, the next one takes over the whole conversation, and she tells you who answered. Click the model name in the chat header to switch at once; it moves to the top of your list.
+- **It uses your Antigravity models by default,** so there is no API key to set up. She tries the models in your list (**Settings → AI**) in order. If one is out of quota, rate-limited or overloaded, the next one takes over the whole conversation, and she tells you who answered. Click the model name in the chat header to switch at once; it moves to the top of your list. If you switch **AI source** to a custom provider under **Settings → AI**, chat messages and screenshots go to that provider instead.
 - **📷 Look at screen** sends her a picture of your screen with the next message. It works when she floats on your desktop or over the app window. From inside the side pane she cannot see out.
 - **Enter** sends, **Shift+Enter** starts a new line and **Esc** closes. Clicking elsewhere leaves the chat open, so you can read code while you talk.
 
@@ -187,11 +187,12 @@ This is optional, and it has a cost: while the port is open, any program on your
 
 ## AI comments
 
-Most of what she says is written by hand. For bigger moments, like a finished job, a failure or a quota change, she can ask a model for a fresh comment instead, marked with ✦. It uses your Antigravity account and counts toward your normal quota, so there is no API key to set up.
+Most of what she says is written by hand. For bigger moments, like a finished job, a failure or a quota change, she can ask a model for a fresh comment instead, marked with ✦. By default this uses your Antigravity account and counts toward your normal quota, with no API key to set up. Under **Settings → AI → AI source**, you can also switch both comments and chat to a custom **OpenAI-compatible**, **Anthropic**, or **Gemini** API (including local servers such as Ollama or LM Studio).
 
 The defaults are generous but capped:
 
 - **Models:** Gemini 4 Hydrogen (Low). Under **Settings → AI** you can list several models in the order to try them, for comments and chat alike. When one is out of quota (it rests 10 minutes), overloaded (2 minutes) or gone (6 hours), the next one answers. A sign-in or request error stops at once instead. After your list, she tries other Gemini models with quota left, unless you turn that off.
+- **Custom providers:** Each provider saves its own Base URL, API key, and model under **Settings → AI**, and **Test API connection** checks the setup. You can also set the `HAGEMI_API_KEY` environment variable instead of saving a key. Any API key you enter in Settings is saved in plain text in her local `settings.json` file (it is never sent back to the renderer UI). Rate limits and the daily token budget still apply to custom comments; the Antigravity quota cutoff does not.
 - **How often:** at most one comment every 2 minutes, 30 an hour and 300 a day.
 - **Token budget:** 200,000 a day (estimated, including prompts and replies).
 - **When:** only while the Antigravity window is in front. A model whose quota is below 10% is skipped.
@@ -207,7 +208,7 @@ Set this under _What she can see_:
 - **Also chat titles.**
 - **Also short excerpts** (default): up to about 200 characters of your last message and 1000 of the agent's. Code blocks, links, file paths, long blobs and anything shaped like a credential are removed first.
 
-Excerpts go to the model you selected, which may not be the one the conversation uses. Keystroke _timing_ is used to avoid talking over you; the keys themselves are never read. Nothing is stored except her settings and the daily tally.
+Excerpts go to the model you selected, which may not be the one the conversation uses. When you choose a custom provider, comment excerpts, chat messages, and screenshots (**📷 Look at screen**) are sent directly to that provider's endpoint instead of Antigravity. Keystroke _timing_ is used to avoid talking over you; the keys themselves are never read. Nothing is stored except her settings (including any custom API key in plain text) and the daily tally.
 
 ## Settings
 

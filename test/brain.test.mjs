@@ -236,7 +236,7 @@ test('custom API provider bypasses Antigravity LS and quota cutoff, records usag
   const customCalls = [];
   const { brain, calls, said, budget } = harness({
     quotaLevel: 0.01,
-    settings: { ai: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-x', apiModel: 'deepseek-flash' } },
+    settings: { ai: { provider: 'openai', custom: { openai: { baseUrl: 'https://api.deepseek.com', apiKey: 'sk-x', model: 'deepseek-flash' } } } },
     callCustomApi: async args => {
       customCalls.push(args);
       return { text: 'happy|External API works, nya!', totalTokens: 321 };
@@ -256,18 +256,34 @@ test('custom API provider bypasses Antigravity LS and quota cutoff, records usag
   assert.equal(budget.usage.tokens, 321);
 });
 
-test('missing custom API config falls back to scripted line and resetBackoff clears failure cooldown', async () => {
+test('missing or invalid custom API config falls back safely, empty replies still count in token budget, and resetBackoff clears cooldown', async () => {
   const missing = harness({
-    settings: { ai: { provider: 'gemini', apiBaseUrl: '', apiKey: '', apiModel: 'gemini-3.5-flash-lite' } },
+    settings: { ai: { provider: 'gemini', custom: { gemini: { baseUrl: '', apiKey: '', model: 'gemini-3.5-flash-lite' } } } },
     callCustomApi: async () => { throw new Error('should not be called'); },
   });
   const fallback = await missing.brain.consider('turn_done_big', { ...context, vars: { count: 9 } });
   assert.equal(fallback.ai, false);
 
+  const badUrl = harness({
+    settings: { ai: { provider: 'openai', custom: { openai: { baseUrl: 'localhost:11434/v1', apiKey: 'sk-local', model: 'llama3' } } } },
+    callCustomApi: async () => { throw new Error('must never send with invalid URL'); },
+  });
+  const badUrlFallback = await badUrl.brain.consider('turn_done_big', { ...context, vars: { count: 9 } });
+  assert.equal(badUrlFallback.ai, false);
+
+  const emptyReply = harness({
+    settings: { ai: { provider: 'gemini', custom: { gemini: { baseUrl: '', apiKey: 'AIzaTestKey123', model: 'gemini-2.5-flash' } } } },
+    callCustomApi: async () => ({ text: '', totalTokens: 160 }),
+  });
+  const emptyResult = await emptyReply.brain.consider('turn_done_big', { ...context, vars: { count: 9 } });
+  assert.equal(emptyResult.ai, false, 'empty reply falls back to scripted line');
+  assert.equal(emptyReply.budget.usage.calls, 1, 'empty reply still counts as a billed call');
+  assert.equal(emptyReply.budget.usage.tokens, 160, 'empty reply tokens are recorded in the budget');
+
   let failNext = true;
   let attempts = 0;
   const failing = harness({
-    settings: { ai: { provider: 'anthropic', apiBaseUrl: 'https://proxy.local', apiKey: '', apiModel: 'claude-haiku-5-5' } },
+    settings: { ai: { provider: 'anthropic', custom: { anthropic: { baseUrl: 'https://proxy.local', apiKey: '', model: 'claude-haiku-5-5' } } } },
     callCustomApi: async () => {
       attempts++;
       if (failNext) throw new Error('boom');

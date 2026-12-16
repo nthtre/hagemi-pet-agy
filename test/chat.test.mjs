@@ -250,7 +250,7 @@ test('one message at a time, and empty ones are ignored', async () => {
 test('custom API chat sends multi-turn messages and seeded remark context directly without touching Antigravity LS', async () => {
   const seen = [];
   const { chat, calls } = harness({
-    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', apiModel: 'deepseek-flash' },
+    aiOverrides: { provider: 'openai', custom: { openai: { baseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', model: 'deepseek-flash' } } },
     callCustomApi: async args => {
       seen.push(args);
       return { text: 'smug|DeepSeek meow!', totalTokens: 60 };
@@ -281,32 +281,65 @@ test('custom API chat sends multi-turn messages and seeded remark context direct
   ]);
   assert.equal(chat.state().messages.at(-1).text, 'DeepSeek meow!');
   assert.equal(chat.state().messages.at(-1).mood, 'smug');
+
+  // Switching back to Antigravity immediately restores the built-in model label in the header.
+  const roundTrip = harness({
+    model: 'Gemini 4 Hydrogen (Low)',
+    callCustomApi: async () => ({ text: 'happy|External hi!', totalTokens: 10 }),
+  });
+  assert.equal(roundTrip.chat.state().model, 'Gemini 4 Hydrogen (Low)');
+  roundTrip.settings.ai.provider = 'openai';
+  roundTrip.settings.ai.custom = { openai: { baseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', model: 'deepseek-flash' } };
+  await roundTrip.chat.send({ text: 'hi' });
+  assert.equal(roundTrip.chat.state().model, 'deepseek-flash');
+  roundTrip.settings.ai.provider = 'antigravity';
+  assert.equal(roundTrip.chat.state().model, 'Gemini 4 Hydrogen (Low)');
 });
 
-test('custom API chat reports config, auth, rate, and unsupported-vision errors clearly', async () => {
+test('custom API chat reports config, bad URL, auth, rate, and unsupported-vision errors clearly', async () => {
   const unconfigured = harness({
-    aiOverrides: { provider: 'openai', apiBaseUrl: '', apiKey: '', apiModel: 'deepseek-flash' },
+    aiOverrides: { provider: 'openai', custom: { openai: { baseUrl: '', apiKey: '', model: 'deepseek-flash' } } },
     callCustomApi: async () => { throw new Error('should not run'); },
   });
   await unconfigured.chat.send({ text: 'hi' });
   assert.equal(unconfigured.chat.state().messages.at(-1).key, 'chat_error_custom_config');
 
+  const wrongProvider = harness({
+    aiOverrides: {
+      provider: 'anthropic',
+      custom: {
+        openai: { baseUrl: '', apiKey: 'sk-openai-only', model: 'gpt-5.4-nano' },
+        anthropic: { baseUrl: '', apiKey: '', model: 'claude-haiku-5-5' },
+      },
+    },
+    callCustomApi: async () => { throw new Error('must never send OpenAI key to Anthropic'); },
+  });
+  await wrongProvider.chat.send({ text: 'hi' });
+  assert.equal(wrongProvider.chat.state().messages.at(-1).key, 'chat_error_custom_config');
+
+  const badUrl = harness({
+    aiOverrides: { provider: 'openai', custom: { openai: { baseUrl: 'localhost:11434/v1', apiKey: 'sk-ds', model: 'llama3' } } },
+    callCustomApi: async () => { throw new Error('must never fall back to OpenAI on bad URL'); },
+  });
+  await badUrl.chat.send({ text: 'hi' });
+  assert.equal(badUrl.chat.state().messages.at(-1).key, 'chat_error_custom_url');
+
   const authFail = harness({
-    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'bad', apiModel: 'deepseek-flash' },
+    aiOverrides: { provider: 'openai', custom: { openai: { baseUrl: 'https://api.deepseek.com', apiKey: 'bad', model: 'deepseek-flash' } } },
     callCustomApi: async () => { throw Object.assign(new Error('401'), { status: 401 }); },
   });
   await authFail.chat.send({ text: 'hi' });
   assert.equal(authFail.chat.state().messages.at(-1).key, 'chat_error_custom_auth');
 
   const noVision = harness({
-    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', apiModel: 'deepseek-v4-pro' },
+    aiOverrides: { provider: 'openai', custom: { openai: { baseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', model: 'deepseek-v4-pro' } } },
     callCustomApi: async () => { throw Object.assign(new Error('400'), { status: 400 }); },
   });
   await noVision.chat.send({ text: 'look', image: 'SU1BR0U=' });
   assert.equal(noVision.chat.state().messages.at(-1).key, 'chat_error_vision_unsupported');
 
   const rateLimited = harness({
-    aiOverrides: { provider: 'openai', apiBaseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', apiModel: 'deepseek-flash' },
+    aiOverrides: { provider: 'openai', custom: { openai: { baseUrl: 'https://api.deepseek.com', apiKey: 'sk-ds', model: 'deepseek-flash' } } },
     callCustomApi: async () => { throw Object.assign(new Error('429'), { status: 429 }); },
   });
   await rateLimited.chat.send({ text: 'hi' });

@@ -11,7 +11,7 @@ import { pickLine } from './lines.mjs';
 import { buildPrompt, estimateTokens, parseReply, scrub } from './persona.mjs';
 import { CHATTINESS, REACTIONS } from './director.mjs';
 import { candidateModels, classifyError, COOLDOWN_MS, resolveList } from './fallback.mjs';
-import { callCustomApi as defaultCallCustomApi, isCustomApiConfigured } from './custom-api.mjs';
+import { callCustomApi as defaultCallCustomApi, getCustomProviderConfig, isCustomApiConfigured } from './custom-api.mjs';
 
 const MINUTE = 60000, HOUR = 3600000;
 const FAILURE_BACKOFF_MS = [2, 5, 15, 30, 60].map(minutes => minutes * MINUTE);
@@ -250,6 +250,7 @@ export class Brain {
   async generate(trigger, context, language, { force = false } = {}) {
     const { ai } = this.getSettings();
     const isCustom = ai.provider && ai.provider !== 'antigravity';
+    const custom = isCustom ? getCustomProviderConfig(ai) : null;
     let candidates = [];
     if (isCustom) {
       if (!isCustomApiConfigured(ai)) return null;
@@ -281,19 +282,21 @@ export class Brain {
       if (isCustom) {
         try {
           const res = await this.callCustomApi({
-            provider: ai.provider, baseUrl: ai.apiBaseUrl, apiKey: ai.apiKey, model: ai.apiModel, prompt, timeoutMs: 30000,
+            provider: custom.provider, baseUrl: custom.baseUrl, apiKey: custom.apiKey, model: custom.model, prompt, timeoutMs: 30000,
           });
+          // Count tokens even when the reply is empty or unparseable, since the provider may bill for it.
+          const used = Number.isFinite(res.totalTokens) && res.totalTokens > 0
+            ? res.totalTokens
+            : estimateTokens(prompt) + estimateTokens(res.text || '');
+          this.budget.record(used);
           const parsed = parseReply(res.text, language);
           if (parsed) {
-            const used = Number.isFinite(res.totalTokens) && res.totalTokens > 0
-              ? res.totalTokens
-              : estimateTokens(prompt) + estimateTokens(res.text || '');
-            this.budget.record(used);
             this.failures = 0;
-            return { ...parsed, model: ai.apiModel.trim(), situation, facts };
+            return { ...parsed, model: custom.model, situation, facts };
           }
+          this.log(`ai (${custom.provider}): empty or unparseable reply`);
         } catch (error) {
-          this.log(`ai (${ai.provider}): ${error.message}`);
+          this.log(`ai (${custom.provider}): ${error.message}`);
         }
       } else {
         for (const model of candidates) {

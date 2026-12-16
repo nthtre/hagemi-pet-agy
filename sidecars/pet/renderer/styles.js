@@ -104,6 +104,8 @@ HAGEMI.css = `
 }
 .field input[type="number"] { width: 70px; }
 .field input[type="text"], .field input[type="password"] { width: 148px; box-sizing: border-box; }
+.field input[aria-invalid="true"] { border-color: #e11d48; background: #fff1f2; }
+.field-error { color: #be123c; font-size: 11px; margin: -1px 0 4px; word-break: break-word; }
 .field input[type="checkbox"] { accent-color: #8b5cf6; width: 15px; height: 15px; }
 .field textarea { width: 148px; resize: vertical; }
 .api-test-btn { margin: 4px 0 6px; padding: 5px 10px; }

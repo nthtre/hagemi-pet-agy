@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { candidateModels, classifyError, COOLDOWN_MS, resolveList } from './fallback.mjs';
-import { callCustomApi as defaultCallCustomApi, isCustomApiConfigured } from './custom-api.mjs';
+import { callCustomApi as defaultCallCustomApi, getCustomProviderConfig, validateCustomApiConfig } from './custom-api.mjs';
 import { fullWidthPunctuation, MOODS, PERSONA, scrub } from './persona.mjs';
 
 export { candidateModels, classifyError, COOLDOWN_MS };
@@ -134,7 +134,8 @@ export class Chat {
   // Who answers next, as the header shows it: the last model that did, until another is put first.
   get model() {
     const ai = this.getSettings().ai || {};
-    if (ai.provider && ai.provider !== 'antigravity') return ai.apiModel?.trim() || ai.provider;
+    const custom = getCustomProviderConfig(ai);
+    if (custom) return custom.model || custom.provider;
     const chosen = ai.models?.[0] || '';
     if (chosen !== this.chosenModel) { this.chosenModel = chosen; this.activeModel = ''; }
     return this.activeModel || this.models.resolve(chosen)?.label || chosen;
@@ -203,15 +204,16 @@ export class Chat {
       const ai = settings.ai || {};
       const isCustom = ai.provider && ai.provider !== 'antigravity';
       if (isCustom) {
-        if (!isCustomApiConfigured(ai)) return this.fail('chat_error_custom_config');
+        const check = validateCustomApiConfig(ai);
+        if (!check.ok) return this.fail(check.reason === 'invalid_url' ? 'chat_error_custom_url' : 'chat_error_custom_config');
+        const { config } = check;
         try {
-          const reply = await this.askCustom(ai, image, language);
-          const modelLabel = ai.apiModel.trim();
-          this.activeModel = modelLabel;
+          const reply = await this.askCustom(ai, config, image, language);
+          const modelLabel = config.model;
           this.add({ role: 'model', text: reply.text, mood: reply.mood, model: modelLabel, switchedFrom: null });
           return this.messages.at(-1);
         } catch (error) {
-          this.log(`chat (${ai.provider}/${ai.apiModel}): ${error.message}`);
+          this.log(`chat (${config.provider}/${config.model}): ${error.message}`);
           const status = Number(error?.status) || 0;
           if (status === 401 || status === 403) return this.fail('chat_error_custom_auth');
           if (image && (status === 400 || status === 422)) return this.fail('chat_error_vision_unsupported');
@@ -302,7 +304,7 @@ export class Chat {
     return reply;
   }
 
-  async askCustom(ai, image, language) {
+  async askCustom(ai, config, image, language) {
     const zh = language === 'zhs';
     const system = systemPrompt({ language, personaExtra: ai.personaExtra, facts: this.getFacts(language) });
     const turns = this.messages.filter(message => message.role === 'user' || message.role === 'model').slice(-HISTORY_LIMIT)
@@ -321,13 +323,13 @@ export class Chat {
       });
     if (image && turns.length && turns.at(-1).role === 'user') turns[turns.length - 1] = { ...turns.at(-1), image };
     const res = await this.callCustomApi({
-      provider: ai.provider,
-      baseUrl: ai.apiBaseUrl,
-      apiKey: ai.apiKey,
-      model: ai.apiModel.trim(),
+      provider: config.provider,
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      model: config.model,
       system,
       messages: turns,
-      maxTokens: 600,
+      maxTokens: 1024,
       timeoutMs: REPLY_TIMEOUT_MS,
     });
     const reply = parseChatReply(res.text, language);

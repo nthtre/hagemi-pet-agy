@@ -583,7 +583,17 @@ HAGEMI.boot = async function boot(send, options = {}) {
   // ---- Settings -------------------------------------------------------------------------
   // Settings live on the pet: the app offers plugins no way to open a pane on demand.
   let modelChoices = [], usage = null;
-  let apiTestState = null, apiTestButton = null, apiTestStatus = null;
+  let apiTestState = null, apiTestReqId = 0, apiTestButton = null, apiTestStatus = null;
+  function isValidHttpUrl(value) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed || /\s/.test(trimmed)) return false;
+    try {
+      const parsed = new URL(trimmed);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
   function renderApiTest() {
     if (!apiTestButton || !apiTestStatus) return;
     const testing = apiTestState?.phase === 'testing';
@@ -848,6 +858,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
       ['anthropic', ui.ai_provider_anthropic || 'Custom Anthropic'],
       ['gemini', ui.ai_provider_gemini || 'Custom Gemini'],
     ], value => {
+      apiTestReqId++;
       apiTestState = null;
       patch({ ai: { provider: value } });
       rerenderPanel();
@@ -931,60 +942,82 @@ HAGEMI.boot = async function boot(send, options = {}) {
       field(ui.ai_fallbackToOthers || 'If all of these fail, try other Gemini models', check(ai.fallbackToOthers !== false, value => patch({ ai: { fallbackToOthers: value } })));
     } else {
       const baseHints = {
-        openai: 'https://api.deepseek.com',
+        openai: 'https://api.openai.com/v1',
         anthropic: 'https://api.anthropic.com/v1',
         gemini: 'https://generativelanguage.googleapis.com/v1beta',
       };
       const modelHints = {
-        openai: 'deepseek-flash / gpt-5.4-nano',
+        openai: 'gpt-5.4-nano / deepseek-flash',
         anthropic: 'claude-haiku-5-5',
         gemini: 'gemini-3.5-flash-lite',
       };
-      const baseUrlInput = textInput(ai.apiBaseUrl, {
+      const cfg = ai.custom?.[provider] || {};
+      const baseUrlInput = textInput(cfg.baseUrl, {
         placeholder: baseHints[provider] || '',
         maxLength: 300,
         onChange: value => {
+          apiTestReqId++;
           apiTestState = null;
           renderApiTest();
-          patch({ ai: { apiBaseUrl: value } });
+          patch({ ai: { custom: { [provider]: { baseUrl: value } } } });
+          syncBaseUrlError();
         },
       });
       const apiKeyInput = textInput('', {
-        placeholder: ai.hasApiKey ? (ui.balance_apiKey_saved || 'Saved (type to replace)') : (ui.ai_apiKey_placeholder || 'Blank = HAGEMI_API_KEY / local'),
+        placeholder: cfg.hasApiKey ? (ui.balance_apiKey_saved || 'Saved (type to replace)') : (ui.ai_apiKey_placeholder || 'Blank = HAGEMI_API_KEY / local'),
         secret: true,
         maxLength: 300,
         onChange: value => {
+          apiTestReqId++;
           apiTestState = null;
           renderApiTest();
-          patch({ ai: { apiKey: value } });
+          patch({ ai: { custom: { [provider]: { apiKey: value } } } });
         },
       });
-      const apiModelInput = textInput(ai.apiModel, {
+      const apiModelInput = textInput(cfg.model, {
         placeholder: modelHints[provider] || '',
         maxLength: 120,
         onChange: value => {
+          apiTestReqId++;
           apiTestState = null;
           renderApiTest();
-          patch({ ai: { apiModel: value } });
+          patch({ ai: { custom: { [provider]: { model: value } } } });
         },
       });
       field(ui.ai_apiBaseUrl || 'API Base URL', baseUrlInput);
+      const baseUrlError = make('div', 'field-error', into);
+      baseUrlError.setAttribute('role', 'alert');
+      const syncBaseUrlError = () => {
+        const raw = baseUrlInput.value.trim();
+        const invalid = Boolean(raw) && !isValidHttpUrl(raw);
+        baseUrlInput.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+        baseUrlError.textContent = invalid ? (ui.ai_apiBaseUrl_invalid || 'URL must start with http:// or https://') : '';
+        baseUrlError.style.display = invalid ? 'block' : 'none';
+        return !invalid;
+      };
+      baseUrlInput.addEventListener('input', syncBaseUrlError);
+      syncBaseUrlError();
       field(ui.ai_apiKey || 'API Key', apiKeyInput);
       field(ui.ai_apiModel || 'Custom model', apiModelInput);
       apiTestButton = make('button', 'update-button api-test-btn', into);
       apiTestButton.type = 'button';
       apiTestButton.addEventListener('click', () => {
-        const draft = { provider, apiBaseUrl: baseUrlInput.value, apiModel: apiModelInput.value };
-        if (apiKeyInput.value !== '') draft.apiKey = apiKeyInput.value;
-        const nextAi = { ...settings.ai, ...draft };
-        if (draft.apiKey !== undefined) {
-          nextAi.hasApiKey = !!String(draft.apiKey).trim();
-          nextAi.apiKey = '';
+        const entry = { baseUrl: baseUrlInput.value, model: apiModelInput.value };
+        if (apiKeyInput.value !== '') entry.apiKey = apiKeyInput.value;
+        const draft = { provider, custom: { [provider]: entry } };
+        const nextCustom = { ...(settings.ai?.custom || {}) };
+        const mergedEntry = { ...(nextCustom[provider] || {}), ...entry };
+        if (entry.apiKey !== undefined) {
+          mergedEntry.hasApiKey = !!String(entry.apiKey).trim();
+          mergedEntry.apiKey = '';
         }
-        settings = { ...settings, ai: nextAi };
+        nextCustom[provider] = mergedEntry;
+        settings = { ...settings, ai: { ...settings.ai, provider, custom: nextCustom } };
+        syncBaseUrlError();
+        const reqId = ++apiTestReqId;
         apiTestState = { phase: 'testing' };
         renderApiTest();
-        send({ type: 'ai_test', ai: draft });
+        send({ type: 'ai_test', id: reqId, ai: draft });
       });
       apiTestStatus = make('div', 'panel-note api-test-status', into);
       apiTestStatus.setAttribute('role', 'status');
@@ -1426,11 +1459,18 @@ HAGEMI.boot = async function boot(send, options = {}) {
       nextBalance.hasApiKey = !!String(change.balance.apiKey).trim();
       nextBalance.apiKey = '';
     }
-    const nextAi = { ...settings.ai, ...change.ai };
-    if (change.ai?.apiKey !== undefined) {
-      nextAi.hasApiKey = !!String(change.ai.apiKey).trim();
-      nextAi.apiKey = '';
+    const nextCustom = { ...(settings.ai?.custom || {}) };
+    if (change.ai?.custom) {
+      for (const [name, entry] of Object.entries(change.ai.custom)) {
+        const merged = { ...(nextCustom[name] || {}), ...entry };
+        if (entry?.apiKey !== undefined) {
+          merged.hasApiKey = !!String(entry.apiKey).trim();
+          merged.apiKey = '';
+        }
+        nextCustom[name] = merged;
+      }
     }
+    const nextAi = { ...settings.ai, ...change.ai, custom: nextCustom };
     settings = { ...settings, ...change, balance: nextBalance, ai: nextAi };
     applyVisibility();
     applySize();
@@ -1853,6 +1893,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         if (chatOpen()) renderChat();
         break;
       case 'ai_test':
+        if (message.id != null && message.id !== apiTestReqId) break;
         apiTestState = message.ok
           ? { phase: 'ok', text: message.preview || '' }
           : { phase: 'fail', text: message.error || '' };
