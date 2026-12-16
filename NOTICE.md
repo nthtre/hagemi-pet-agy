@@ -21,7 +21,7 @@ mapping of agent tools to poses informed the design.
 
 The pose illustrations come unchanged from the Gemini character in
 [CrossPet](https://github.com/lokicorvus/crosspet) (`characters/gemini`, commit `6e98970`), © lokicorvus and
-CrossPet contributors, CC BY-NC-SA 4.0. CrossPet redrew them with AI image tools from the community's Gemini-musume
+CrossPet contributors, CC BY-NC-SA 4.0. CrossPet redrew them with AI image tools from the community's Gemini-chan
 design (cat ears, heterochromatic eyes, four-point star ornament). As CrossPet's license notes, rights in community
 designs remain with their original sources. The catgirl version is associated with
 [ZipZipPipe](https://www.bilibili.com/opus/1233069202138464289) on Bilibili.
@@ -33,6 +33,12 @@ inpainting model ([Carve/LaMa-ONNX](https://huggingface.co/Carve/LaMa-ONNX), Apa
 [Animagine XL 4.0](https://huggingface.co/cagliostrolab/animagine-xl-4.0) (CreativeML Open RAIL++-M). Neither model is distributed here.
 Leftover white background in gaps around the tail is removed. `docs/poses.webp` is a
 contact sheet of the poses. They carry the same license.
+
+**Festive Winter Outfit (`sidecars/pet/art/winter/`):** contributed via
+[issue #8](https://github.com/KCFindstr/hagemi-pet-agy/issues/8) as an optional winter outfit
+adaptation of the Gemini-chan character (including its `blink/`, `tail/`, `under/`, and `cut/`
+layers), licensed under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
 If you are an original author and object to any of this, please open an issue and it will be changed or removed.
 

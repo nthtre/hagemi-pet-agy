@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ambientTriggers, CHATTINESS, chooseState, classifyTurnEnd, festival, isLate, modelFamily, progressCadence, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
+import { ambientTriggers, CHATTINESS, chooseState, classifyTurnEnd, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
 
 const facts = extra => ({ running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, ...extra });
 const ok = { mood: 'ok' };
@@ -104,4 +104,13 @@ test('compaction is heard at normal chattiness and plays the suitcase pose by it
   assert.equal(compact.urgent, true);
   assert.equal(compact.react.state, 'compacting', 'does not rely on the tool category, which the next tool call replaces');
   assert.ok(compact.react.ms >= 5000);
+});
+
+test('the winter outfit comes out from December 20 to February 20 unless an outfit is chosen', () => {
+  const on = (month, day, hour = 12) => outfitFor('auto', new Date(2027, month - 1, day, hour));
+  assert.equal(on(12, 19, 23), 'default');
+  for (const [month, day, hour] of [[12, 20, 0], [12, 25], [1, 1], [1, 31], [2, 6], [2, 20, 23]]) assert.equal(on(month, day, hour), 'winter');
+  assert.equal(on(2, 21, 0), 'default');
+  assert.equal(outfitFor('winter', new Date(2026, 6, 1)), 'winter');
+  assert.equal(outfitFor('default', new Date(2026, 11, 25)), 'default');
 });

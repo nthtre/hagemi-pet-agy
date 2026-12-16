@@ -23,8 +23,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
-POSES = OUT = ROOT / 'sidecars' / 'pet' / 'art'
-OVERRIDES = json.loads((ROOT / 'tools' / 'landmarks.json').read_text(encoding='utf-8'))
+OUTFIT = sys.argv[sys.argv.index('--outfit') + 1] if '--outfit' in sys.argv else None
+POSES = OUT = ROOT / 'sidecars' / 'pet' / 'art' / OUTFIT if OUTFIT else ROOT / 'sidecars' / 'pet' / 'art'
+OVERRIDES_PATH = ROOT / 'tools' / (f'landmarks_{OUTFIT}.json' if OUTFIT else 'landmarks.json')
+OVERRIDES = json.loads(OVERRIDES_PATH.read_text(encoding='utf-8'))
 
 
 def blobs(pixels, width, height, test, box):
@@ -280,7 +282,9 @@ def cut_tail(image, entry, manual):
     top_channel = rgba[..., :3].max(axis=2)
     saturation = (top_channel - rgba[..., :3].min(axis=2)) / np.maximum(top_channel, 1)
     interior = morph(rgba[..., 3] > 200, -9)
-    other |= interior & (saturation < 0.2) & (top_channel > 140)
+    pale_sat = manual.get('paleSat', 0.2)
+    if pale_sat > 0:
+        other |= interior & (saturation < pale_sat) & (top_channel > 140)
     other |= interior & (rgba[..., 0] > rgba[..., 2] + 18) & (top_channel > 120)  # gold, skin, red ribbons
     if 'tailTop' in manual:
         other |= yy < manual['tailTop']
@@ -506,6 +510,9 @@ def main():
         if eyes:
             entry['eyes'] = [list(eyes[0]), list(eyes[1])]
             entry.update(find_crown(image, eyes))
+            for key in ('ahoge', 'earL', 'earR'):
+                if key in manual:
+                    entry[key] = manual[key]
         if 'tail' in manual:
             entry['tail'] = manual['tail']
         if tails_only:
@@ -527,15 +534,21 @@ def main():
                     report.append(f'{name:18} white pocket removed: {pocket_pixels}px')
         rig[name] = entry
         report.append(f"{name:18} eyes={'auto' if eyes and not manual.get('eyes') else ('manual' if eyes else 'MISSING'):7} blink={'yes' if 'blink' in entry else 'no'} tail={'yes' if 'tail' in entry else 'no'}")
+    for alias, target in OVERRIDES.get('aliases', {}).items():
+        if target in rig:
+            rig[alias] = {'alias': target}
     (OUT / 'rig.json').write_text(json.dumps(rig, ensure_ascii=False, indent=0), encoding='utf-8')
     print('\n'.join(report))
     if '--debug' in sys.argv:
-        debug_sheet(rig, Path(sys.argv[sys.argv.index('--debug') + 1]), masks)
+        debug_dir = Path(sys.argv[sys.argv.index('--debug') + 1])
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        debug_sheet(rig, debug_dir, masks)
 
 
 def debug_sheet(rig, out, masks):
     """Overlays the landmarks on each pose so they can be checked by eye."""
-    names = list(masks) if len(masks) < len(rig) - 5 else list(rig)
+    real_poses = [name for name, entry in rig.items() if 'alias' not in entry]
+    names = list(masks) if len(masks) < len(real_poses) - 5 else real_poses
     per = 12
     for page in range(0, len(names), per):
         chunk = names[page:page + per]

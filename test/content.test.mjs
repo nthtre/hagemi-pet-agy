@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { isAppWindow, profileDirectory } from '../sidecars/pet/lib/cdp.mjs';
+import { APP_DOCUMENT, isAppWindow, profileDirectory } from '../sidecars/pet/lib/cdp.mjs';
 import { REACTIONS } from '../sidecars/pet/lib/director.mjs';
 import { fill, LINES, pickLine, resolveLanguage, UI } from '../sidecars/pet/lib/lines.mjs';
 import { readArt, rendererSource } from '../sidecars/pet/lib/renderer-source.mjs';
@@ -150,7 +150,44 @@ test('art requests cannot walk out of the art folder', () => {
   assert.ok(readArt('tail/idle'));
   assert.ok(readArt('under/idle'));
   assert.ok(readArt('cut/idle'));
-  for (const bad of ['../main', '..\\main', 'blink/../../main', 'tail/../main', 'other/idle', '/etc/passwd', 'IDLE.webp', '', null, 42, `a${'b'.repeat(64)}`]) assert.equal(readArt(bad), null, String(bad));
+  assert.ok(readArt('winter/idle'));
+  assert.ok(readArt('winter/blink/idle'));
+  assert.ok(readArt('winter/tail/idle'));
+  assert.ok(readArt('winter/under/idle'));
+  assert.ok(readArt('winter/cut/idle'));
+  for (const bad of ['../main', '..\\main', 'blink/../../main', 'tail/../main', 'winter/../idle', 'other/idle', '/etc/passwd', 'IDLE.webp', '', null, 42, `a${'b'.repeat(64)}`]) assert.equal(readArt(bad), null, String(bad));
+});
+
+test('winter outfit covers every pose with sane landmarks and layers', () => {
+  const WINTER = join(ART, 'winter');
+  const winterRig = JSON.parse(readFileSync(join(WINTER, 'rig.json'), 'utf8'));
+  const files = readdirSync(WINTER).filter(f => f.endsWith('.webp')).map(f => f.slice(0, -5)).sort();
+  const direct = Object.entries(winterRig).filter(([, entry]) => !entry.alias).map(([pose]) => pose).sort();
+  assert.deepEqual(files, direct);
+  for (const pose of Object.keys(rig)) {
+    const entry = winterRig[pose];
+    assert.ok(entry, `winter rig missing ${pose}`);
+    if (entry.alias) {
+      assert.ok(winterRig[entry.alias] && !winterRig[entry.alias].alias, `${pose} alias target ${entry.alias}`);
+    }
+  }
+  for (const pose of direct) {
+    const entry = winterRig[pose];
+    const { size, eyes, blink, tail, tailRect } = entry;
+    assert.ok(size[0] > 100 && size[1] === 640, `winter/${pose} size`);
+    assert.ok(eyes, `winter/${pose} has no eye landmarks`);
+    for (const point of [...eyes, ...(tail || [])]) assert.ok(point[0] >= 0 && point[0] <= size[0] && point[1] >= 0 && point[1] <= size[1], `winter/${pose} point ${point}`);
+    for (const hint of ['tailSeeds', 'notTail', 'tailTop', 'noTail', 'bodyBand', 'hairBand']) assert.equal(entry[hint], undefined, `winter/${pose} ${hint}`);
+    if (blink) assert.ok(existsSync(join(WINTER, 'blink', `${pose}.webp`)), `winter/${pose} blink patch`);
+    if (tailRect) {
+      assert.ok(existsSync(join(WINTER, 'tail', `${pose}.webp`)), `winter/${pose} tail layer`);
+      assert.ok(existsSync(join(WINTER, 'under', `${pose}.webp`)), `winter/${pose} under layer`);
+      assert.ok(existsSync(join(WINTER, 'cut', `${pose}.webp`)), `winter/${pose} cut mask`);
+      assert.ok(tailRect[0] >= 0 && tailRect[1] >= 0 && tailRect[0] + tailRect[2] <= size[0] && tailRect[1] + tailRect[3] <= size[1], `winter/${pose} tail rect`);
+    }
+  }
+  const expected = direct.filter(pose => winterRig[pose].tailRect).map(pose => `${pose}.webp`).sort();
+  for (const layer of ['tail', 'under', 'cut']) assert.deepEqual(readdirSync(join(WINTER, layer)).sort(), expected, `winter/${layer}`);
 });
 
 test('the renderer source is one valid script', () => {
@@ -171,6 +208,27 @@ test('she only ever enters the app window', () => {
   assert.equal(isAppWindow({ type: 'page', url: 'plugin://x/', webSocketDebuggerUrl: socket }, 9000), false);
   assert.equal(isAppWindow({ type: 'page', url: 'https://127.0.0.1:5000/', webSocketDebuggerUrl: 'ws://10.0.0.1:9000/x' }, 9000), false);
   assert.equal(isAppWindow({ type: 'page', url: 'not a url' }, 9000), false);
+});
+
+test('APP_DOCUMENT matches both plain and cache-busted /main.js scripts', () => {
+  const check = (hasConfig, srcs) => {
+    const querySelector = selector => {
+      const parts = selector.split(',').map(s => s.trim());
+      return srcs.find(src => parts.some(part => {
+        const exact = part.match(/^script\[src="([^"]+)"\]$/);
+        if (exact) return src === exact[1];
+        const prefix = part.match(/^script\[src\^="([^"]+)"\]$/);
+        if (prefix) return src.startsWith(prefix[1]);
+        return false;
+      })) || null;
+    };
+    return vm.runInNewContext(APP_DOCUMENT, { window: hasConfig ? { __APP_CONFIG__: {} } : {}, document: { querySelector } });
+  };
+  assert.equal(check(true, ['/main.js']), true);
+  assert.equal(check(true, ['/main.js?v=2247c7df']), true);
+  assert.equal(check(true, ['/main.js.map']), false);
+  assert.equal(check(true, ['/other.js']), false);
+  assert.equal(check(false, ['/main.js?v=2247c7df']), false);
 });
 
 test('profile folders per platform', () => {

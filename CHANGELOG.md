@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.8
+
+- Fixed: on Antigravity 2.41.1, she stayed in the side pane instead of floating over the app window when Antigravity was started with `--remote-debugging-port`. Her desktop window was not affected.
+- Contributed by HelloWorldGitHub114 in [#14](https://github.com/KCFindstr/hagemi-pet-agy/pull/14): the fix.
+
+## 0.2.7
+
+- A festive winter outfit, with its own poses, blinks and tail. She puts it on by herself from December 20 to February 20. Choose **Auto**, **Everyday** or **Festive winter** at any time under **Settings → Pet → Outfit**; once you pick one, she keeps it on. Her festival costumes still appear on their days.
+- Fixed: on Windows, hovering or clicking her while she floated over a browser could turn the web page white.
+- Fixed: two of her could appear for a moment when Antigravity started.
+- Contributed by Baizhi-Angelica in [#9](https://github.com/KCFindstr/hagemi-pet-agy/pull/9): the winter outfit.
+- Contributed by nthtre in [#11](https://github.com/KCFindstr/hagemi-pet-agy/pull/11): both fixes.
+
 ## 0.2.6
 
 - Resize her and her speech bubbles with sliders in the right-click menu or **Settings → Pet**, or hold Ctrl and scroll over her.

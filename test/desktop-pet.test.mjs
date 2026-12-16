@@ -245,3 +245,31 @@ test('RendererBridge aborts an in-flight tick if paused before attaching or moun
   assert.equal(bridge.health.state, 'paused');
   assert.deepEqual(reported, [0]);
 });
+
+test('RendererBridge removes a pet whose mount finishes after a pause', async () => {
+  const url = 'ws://127.0.0.1:9222/devtools/page/1';
+  const commands = [];
+  let finishAttach, closed = 0;
+  const session = {
+    url, contextId: 7, closed: false,
+    command: async (method, params) => { commands.push({ method, params }); return {}; },
+    close() { this.closed = true; closed++; },
+  };
+  const bridge = new RendererBridge({});
+  bridge.targets = async () => [{ webSocketDebuggerUrl: url }];
+  const attaching = new Promise(started => {
+    bridge.attach = () => { started(); return new Promise(resolve => { finishAttach = resolve; }); };
+  });
+
+  const inFlight = bridge.tick();
+  await attaching;
+  bridge.setPaused(true);
+  finishAttach(session);
+  await inFlight;
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.ok(commands.some(({ method, params }) => method === 'Runtime.evaluate' && params.contextId === 7 && params.expression.includes('dispose()')), 'she must be disposed in the page, not just disconnected');
+  assert.equal(closed, 1);
+  assert.equal(bridge.sessions.size, 0);
+  assert.equal(bridge.health.state, 'paused');
+});

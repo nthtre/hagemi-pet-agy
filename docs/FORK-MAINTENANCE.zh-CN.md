@@ -6,14 +6,14 @@
 
 - **本 Fork（`origin`）**：`https://github.com/nthtre/hagemi-pet-agy.git`
 - **原仓库（`upstream`）**：`https://github.com/KCFindstr/hagemi-pet-agy.git`
-- **当前已同步基线**：`upstream/main` `35f9f2f`（Release `v0.2.6`）
-- **向上游提交的 PR 分支**：`fix/win-occlusion-and-startup-duplicate-pet`（仅包含两个 Bug 修复，不含 Fork 专属特性）
+- **当前已同步基线**：`upstream/main` `88484b5`（Release `v0.2.8`）
+- **已合入上游的 PR**：PR #11（`fix/win-occlusion-and-startup-duplicate-pet` + 作者补充优化 `4a9a305`，已随 `v0.2.7` 发布）
 
 ---
 
 ## 2. 与原仓库的差异总览
 
-本 Fork 相对 `upstream/main` 共包含三大块差异（可随时用 `git diff --stat upstream/main..HEAD` 核对）：
+本 Fork 相对 `upstream/main` 目前仅保留两大块定制差异（可随时用 `git diff --stat upstream/main..HEAD` 核对）：
 
 ### 差异 A：自定义 AI API 提供商（Custom API Providers）
 
@@ -42,16 +42,12 @@
   - 新增：[desktop-webview2/](../desktop-webview2/Cargo.toml)（Rust 源码与 `Cargo.lock`）、[desktop/hagemi-desktop.exe](../desktop/hagemi-desktop.exe)（预编译 Release 二进制）、[scripts/build-desktop-win.mjs](../scripts/build-desktop-win.mjs)
   - 修改：[package.json](../package.json)（新增 `build:desktop-win` 脚本）、[.gitignore](../.gitignore)（忽略 `desktop-webview2/target/`）、[sidecars/pet/lib/electron-setup.mjs](../sidecars/pet/lib/electron-setup.mjs)、[sidecars/pet/lib/desktop-pet.mjs](../sidecars/pet/lib/desktop-pet.mjs)、[test/desktop-pet.test.mjs](../test/desktop-pet.test.mjs)
 
-### 差异 C：两个通用 Bug 修复（已向上游提交 PR）
+### 已合入上游的历史修复（不再构成差异）
 
-> 若原仓库后续合入了 `fix/win-occlusion-and-startup-duplicate-pet` PR，在升级合并时这部分可直接采纳上游实现。
+以下两个曾由本 Fork 发起的修复已通过 PR #11（含作者在 `4a9a305` 对 `cdp.mjs` 挂载收尾的优化）正式合入上游 `v0.2.7`，现与 `upstream/main` 完全一致：
 
-1. **Windows 点击/悬停悬浮桌宠导致浏览器网页白屏**（[desktop/main.mjs](../desktop/main.mjs)）
-   - 原因：Electron 在 Windows 上调用 `setIgnoreMouseEvents(false)` 时会同时剥离 `WS_EX_TRANSPARENT` 和 `WS_EX_LAYERED`，导致 Chrome 的 `NativeWindowOcclusionTrackerWin` 把全工作区透明桌宠窗口误判为不透明全屏遮挡物，回收网页合成帧。
-   - 修复：Windows 下保持 `NORMAL_OPACITY = 254 / 255`（窗口创建与 `hagemi:capture` 恢复时均使用该值），使 Electron 维持 `layered_ = true` 与 `LWA_ALPHA = 254 < 255`。
-2. **Antigravity 刚启动时短暂出现两只桌宠**（[sidecars/pet/main.mjs](../sidecars/pet/main.mjs)、[sidecars/pet/lib/cdp.mjs](../sidecars/pet/lib/cdp.mjs)）
-   - 原因：`bridge.start()` 早于 `panel.start()` → `placeHer()` → `bridge.setPaused(true)` 执行，且在途的 `RendererBridge.tick()` 未在 `await` 后重检 `this.paused`，导致 CDP 在桌面悬浮窗已启动的同时仍往 Antigravity 主窗口注入了第二只桌宠。
-   - 修复：等 `panel.start()` 完成 `desktop.sync()` 与 `placeHer()` 后再启动 `bridge.start()`；同时在 `RendererBridge.attach()` / `tick()` 的各异步节点重检 `this.paused || this.stopped`，在 `finally` 中立即触发暂停清理。回归测试位于 [test/desktop-pet.test.mjs](../test/desktop-pet.test.mjs)。
+1. Windows 点击/悬停悬浮桌宠导致浏览器网页白屏（[desktop/main.mjs](../desktop/main.mjs)）
+2. Antigravity 启动时 CDP 桥接与桌面悬浮窗竞态导致短暂出现两只桌宠（[sidecars/pet/main.mjs](../sidecars/pet/main.mjs)、[sidecars/pet/lib/cdp.mjs](../sidecars/pet/lib/cdp.mjs)）
 
 ---
 
@@ -64,7 +60,7 @@
 | `sidecars/pet/lib/settings.mjs` | `ai.provider / apiBaseUrl / apiKey / apiModel` 默认值与 `sanitize()`、`httpUrl()` 校验 | 保留上游新增的设置项，同时保留上述 4 个 `ai.*` 字段 |
 | `sidecars/pet/lib/brain.mjs` | `isCustom` 分支（跳过 Antigravity 额度/模型列表直接调 `callCustomApi`）、`resetBackoff()` | 上游改动吐槽触发/上下文/退避时，核对 `isCustom` 路径是否仍能正确拿到新参数 |
 | `sidecars/pet/lib/chat.mjs` | `isCustom` 聊天发送路径与错误分类 | 上游改动聊天消息格式或看屏幕逻辑时，同步检查自定义 API 的多轮消息/图片处理 |
-| `sidecars/pet/main.mjs` | `publicSettings()` 对 `ai.apiKey` 脱敏、自定义 API 校验/测试消息、`panel.start()` 完成后再调用 `bridge.start()` | 确保绝不把明文 `apiKey` 下发给渲染器；确保 `bridge.start()` 不回退到 `panel.start()` 之前 |
+| `sidecars/pet/main.mjs` | `publicSettings()` 对 `ai.apiKey` 脱敏、自定义 API 校验/测试消息 | 确保绝不把明文 `apiKey` 下发给渲染器 |
 | `sidecars/pet/renderer/pet.js` | 设置面板中自定义 API 控件（Provider 选择、Base URL、Key、Model、测试按钮）及中英文绑定 | 上游重构设置 UI 时最容易冲突，优先采纳上游布局结构再把自定义 API 区块迁回 |
 | `sidecars/pet/lib/lines.mjs` | 自定义 API 相关的中英文 UI 文案和报错文案 | 保留两边的 key，不覆盖上游新增文案 |
 

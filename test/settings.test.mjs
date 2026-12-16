@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { outfitFor } from '../sidecars/pet/lib/director.mjs';
 import { DEFAULTS, MIN_INTERVAL_MIN, sanitize, SettingsStore } from '../sidecars/pet/lib/settings.mjs';
 
 test('defaults match the promises in the README', () => {
@@ -186,4 +187,21 @@ test('aggressive AI cadence settings allow 10–15 second intervals and higher c
   assert.equal(capped.ai.maxPerHour, 360);
   assert.equal(capped.ai.maxPerDay, 3000);
   assert.equal(capped.ai.dailyTokenBudget, 2000000);
+});
+
+test('changing her back during a holiday lasts through restarts and later holidays', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  const holidays = [new Date(2026, 11, 25), new Date(2027, 0, 1), new Date(2027, 1, 6), new Date(2027, 11, 25)];
+  const store = new SettingsStore(file);
+  for (const day of holidays) assert.equal(outfitFor(store.value.outfit, day), 'winter');
+  store.patch({ outfit: 'default' });
+  store.patch({ muted: true });
+  const restarted = new SettingsStore(file);
+  for (const day of holidays) assert.equal(outfitFor(restarted.value.outfit, day), 'default');
+});
+
+test('the outfit defaults to automatic and only takes known choices', () => {
+  assert.equal(DEFAULTS.outfit, 'auto');
+  for (const outfit of ['auto', 'default', 'winter']) assert.equal(sanitize({ outfit }).outfit, outfit);
+  for (const outfit of ['summer', true, 1, null]) assert.equal(sanitize({ outfit }).outfit, 'auto');
 });

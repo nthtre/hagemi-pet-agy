@@ -96,6 +96,7 @@ A chibi Gemini catgirl who lives in your [Antigravity](https://antigravity.googl
 - A different greeting for morning, noon, afternoon, evening and night.
 - Up past 1am? She will tell you to sleep. Working for two hours straight? Time to stretch.
 - Festival outfits on Halloween, Christmas, New Year, Chinese New Year, the Lantern, Dragon Boat and Mid-Autumn festivals, and National Day.
+- A winter outfit from December 20 to February 20. Pick either outfit at any time in her settings, under Pet, and she keeps it on.
 - Switch your agent to Claude or GPT and she gets jealous. Switch back and all is forgiven.
 
 ## She speaks English and 简体中文

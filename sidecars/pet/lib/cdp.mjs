@@ -33,7 +33,7 @@ export function isAppWindow(target, port) {
 }
 
 // Only the app's own page has this config and bundle. Reads a boolean and nothing else.
-const APP_DOCUMENT = `!!(window.__APP_CONFIG__ && document.querySelector('script[src="/main.js"]'))`;
+export const APP_DOCUMENT = `!!(window.__APP_CONFIG__ && document.querySelector('script[src="/main.js"], script[src^="/main.js?"]'))`;
 
 class Session {
   constructor(url, onEvent, onClose) {
@@ -207,7 +207,9 @@ export class RendererBridge {
         const session = this.sessions.get(target.webSocketDebuggerUrl);
         if (session) continue;
         const attached = await this.attach(target);
-        if (this.paused || this.stopped) { attached?.close(); break; }
+        if (this.stopped) { attached?.close(); break; }
+        // Kept even if paused while she was mounting: the cleanup below takes her out of the page,
+        // where closing the connection alone would leave her behind.
         if (attached) this.sessions.set(target.webSocketDebuggerUrl, attached);
       }
       for (const session of this.sessions.values()) {

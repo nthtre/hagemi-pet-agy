@@ -1,0 +1,234 @@
+{
+  "blinkDonor": {
+    "pose": "hum",
+    "gap": 118,
+    "tilt": -1.94,
+    "L": [200, 218, 268, 254],
+    "R": [318, 214, 386, 250]
+  },
+  "poses": {
+    "asking": {
+      "noTail": true
+    },
+    "busy_left": {
+      "tail": [[355, 515], [470, 520], [545, 455]],
+      "tailSeeds": [[475, 520], [545, 475], [530, 435]],
+      "notTail": [[495, 420], [510, 405]],
+      "tailTop": 410
+    },
+    "busy_right": {
+      "tail": [[360, 575], [440, 595], [485, 565]],
+      "tailSeeds": [[375, 595], [430, 595], [475, 565], [445, 535]],
+      "notTail": [[410, 515], [385, 555]],
+      "tailTop": 505
+    },
+    "coaxed": {
+      "eyes": [[180, 226], [285, 214]],
+      "noBlink": true,
+      "noTail": true
+    },
+    "compact": {
+      "tail": [[395, 520], [495, 515], [575, 465]],
+      "notTail": [[472, 560], [476, 525], [468, 535], [468, 550]],
+      "tailTop": 435
+    },
+    "delegating": {
+      "eyes": [[295, 226], [390, 206]],
+      "noBlink": true,
+      "tail": [[530, 470], [625, 465], [660, 420]],
+      "tailTop": 395
+    },
+    "drawing": {
+      "tail": [[460, 520], [565, 505], [600, 445]],
+      "tailSeeds": [[555, 505], [595, 455]],
+      "tailTop": 415
+    },
+    "edge_left": {
+      "tail": [[220, 540], [315, 535], [370, 490]],
+      "notTail": [[325, 478]],
+      "tailTop": 480
+    },
+    "edge_left_peek": {
+      "tail": [[285, 540], [385, 535], [435, 490]],
+      "notTail": [[390, 478]],
+      "tailTop": 480
+    },
+    "edge_right": {
+      "noTail": true
+    },
+    "edge_right_peek": {
+      "noTail": true
+    },
+    "fest_spring": {
+      "eyes": [[195, 240], [312, 232]],
+      "noBlink": true,
+      "tail": [[195, 495], [140, 555], [135, 600]],
+      "tailSeeds": [[180, 505], [150, 535], [125, 570], [145, 600]],
+      "notTail": [[115, 500], [150, 480], [215, 520], [195, 555], [130, 622]],
+      "bodyBand": 0.2,
+      "paleSat": 0,
+      "tailTop": 472
+    },
+    "forgiven": {
+      "eyes": [[198, 248], [308, 234]],
+      "noBlink": true,
+      "tail": [[400, 555], [475, 565], [510, 510]],
+      "tailSeeds": [[435, 565], [475, 560], [515, 535], [495, 495]],
+      "notTail": [[392, 550], [455, 468], [500, 462], [440, 500], [460, 602]],
+      "hairBand": 0.9,
+      "paleSat": 0,
+      "tailTop": 465
+    },
+    "greet_afternoon": {
+      "eyes": [[202, 252], [318, 256]],
+      "noBlink": true,
+      "tail": [[370, 505], [435, 535], [450, 565]],
+      "tailSeeds": [[375, 505], [415, 500], [445, 520], [450, 555], [420, 575]],
+      "notTail": [[380, 555], [370, 545], [425, 465], [460, 470], [355, 485]],
+      "hairBand": 0.9,
+      "paleSat": 0,
+      "tailTop": 470
+    },
+    "greet_morning": {
+      "eyes": [[212, 228], [315, 218]],
+      "noBlink": true,
+      "noTail": true
+    },
+    "greet_night": {
+      "eyes": [[235, 262], [350, 240]],
+      "noBlink": true,
+      "noTail": true
+    },
+    "happy": {
+      "eyes": [[215, 265], [335, 260]],
+      "noBlink": true,
+      "tail": [[400, 520], [500, 515], [515, 445]],
+      "tailSeeds": [[480, 520], [520, 495], [515, 445], [495, 428]],
+      "notTail": [[455, 415], [445, 435]],
+      "tailTop": 408
+    },
+    "hum": {
+      "eyes": [[234, 236], [352, 232]],
+      "noBlink": true,
+      "tail": [[155, 555], [95, 595], [65, 565]],
+      "tailSeeds": [[200, 590], [170, 575], [135, 575], [100, 595], [75, 570]],
+      "notTail": [[95, 518], [125, 515], [160, 535]],
+      "hairBand": 0.9,
+      "tailTop": 518
+    },
+    "idle": {
+      "tail": [[395, 540], [495, 535], [545, 485]],
+      "notTail": [[495, 478]],
+      "tailTop": 480
+    },
+    "idle-2": {
+      "noTail": true
+    },
+    "idle-3": {
+      "eyes": [[280, 236], [390, 236]],
+      "noBlink": true,
+      "noTail": true
+    },
+    "oops": {
+      "tail": [[400, 535], [505, 530], [565, 475]],
+      "tailSeeds": [[500, 530], [555, 485]],
+      "tailTop": 445
+    },
+    "pat": {
+      "eyes": [[205, 275], [322, 254]],
+      "noBlink": true,
+      "tail": [[395, 530], [485, 525], [535, 470]],
+      "tailTop": 435
+    },
+    "proud": {
+      "eyes": [[210, 262], [325, 250]],
+      "noBlink": true,
+      "ahoge": [256, 2],
+      "noTail": true
+    },
+    "puffed": {
+      "noTail": true
+    },
+    "reading": {
+      "tail": [[380, 535], [475, 530], [535, 480]],
+      "tailTop": 445
+    },
+    "running": {
+      "tail": [[405, 515], [495, 515], [525, 475]],
+      "tailSeeds": [[460, 520], [505, 515], [518, 475], [532, 485]],
+      "notTail": [[455, 462], [485, 456], [515, 438]],
+      "tailTop": 452
+    },
+    "searching": {
+      "noBlink": true,
+      "tail": [[415, 545], [505, 545], [535, 515]],
+      "tailSeeds": [[460, 555], [505, 550], [535, 525]],
+      "notTail": [[455, 480], [455, 510], [530, 460]],
+      "tailTop": 495
+    },
+    "sleeping": {
+      "eyes": [[198, 272], [318, 246]],
+      "noBlink": true,
+      "tail": [[385, 530], [475, 525], [510, 490]],
+      "tailTop": 470
+    },
+    "stretch": {
+      "eyes": [[225, 215], [332, 215]],
+      "noBlink": true,
+      "noTail": true
+    },
+    "sulk": {
+      "noTail": true
+    },
+    "surprised": {
+      "tail": [[175, 505], [135, 555], [165, 585]],
+      "tailSeeds": [[145, 505], [125, 535], [135, 570], [170, 580]],
+      "notTail": [[105, 500], [162, 525], [160, 540], [185, 535], [140, 610]],
+      "paleSat": 0,
+      "tailTop": 482
+    },
+    "swamped_left": {
+      "noTail": true
+    },
+    "thinking": {
+      "noTail": true
+    },
+    "tired": {
+      "tail": [[375, 520], [465, 515], [485, 455]],
+      "tailSeeds": [[425, 530], [475, 515], [505, 480]],
+      "hairBand": 0.9,
+      "tailTop": 415
+    },
+    "update": {
+      "ahoge": [275, 6],
+      "earL": [108, 42],
+      "earR": [445, 44],
+      "noTail": true
+    },
+    "writing": {
+      "tail": [[375, 535], [465, 530], [520, 475]],
+      "notTail": [[514, 450]],
+      "tailTop": 470
+    }
+  },
+  "aliases": {
+    "listening": "asking",
+    "swamped_right": "swamped_left",
+    "dizzy": "oops",
+    "annoyed": "puffed",
+    "redhot": "puffed",
+    "bye": "greet_morning",
+    "float": "greet_morning",
+    "yawn": "idle-3",
+    "greet_noon": "forgiven",
+    "greet_evening": "hum",
+    "greet_dawn": "greet_night",
+    "fest_newyear": "fest_spring",
+    "fest_lantern": "fest_spring",
+    "fest_christmas": "fest_spring",
+    "fest_dragonboat": "fest_spring",
+    "fest_midautumn": "fest_spring",
+    "fest_halloween": "fest_spring",
+    "fest_national": "greet_afternoon"
+  }
+}
