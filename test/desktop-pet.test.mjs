@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
 import { DesktopPet, desktopEnvironment, setupCommand } from '../sidecars/pet/lib/desktop-pet.mjs';
-import { archiveName, electronVersion, executableIn, findElectron, findNativeHost, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
+import { archiveName, electronVersion, executableIn, findElectron, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
 
 const VERSION = electronVersion();
 
@@ -199,30 +199,6 @@ test('when GitHub does not answer, the download goes to the mirror that did, wit
     const downloads = fetched.filter(url => url.endsWith('.zip'));
     assert.match(downloads[0], /npmmirror.com/, 'the mirror goes first');
     assert.match(downloads[1], /github.com/, 'GitHub is still a last try');
-  } finally { done(); }
-});
-
-test('on Windows, a bundled WebView2 native host is preferred over Electron unless overridden', () => {
-  const { dir, done } = scratch();
-  try {
-    const appDir = join(dir, 'desktop');
-    mkdirSync(appDir, { recursive: true });
-    assert.equal(findNativeHost({ appDir, platform: 'win32' }), null, 'no native binary yet');
-
-    const nativeExe = join(appDir, 'hagemi-desktop.exe');
-    writeFileSync(nativeExe, '');
-    assert.equal(findNativeHost({ appDir, platform: 'win32' }), nativeExe);
-    assert.equal(findNativeHost({ appDir, platform: 'darwin' }), null, 'Windows only');
-    assert.equal(findNativeHost({ appDir, platform: 'win32', env: { HAGEMI_DESKTOP_RUNTIME: 'electron' } }), null, 'explicit electron opt-in');
-    assert.equal(findNativeHost({ appDir, platform: 'win32', env: { HAGEMI_ELECTRON: 'C:/e.exe' } }), null, 'custom electron override wins');
-
-    const { desktop, spawned } = pet({ appDir, find: () => null });
-    assert.equal(desktop.status().installed, true, 'native host alone counts as installed');
-    desktop.sync();
-    assert.equal(spawned.length, 1);
-    assert.equal(spawned[0].file, nativeExe);
-    assert.deepEqual(spawned[0].args, [], 'native host takes config via env vars only');
-    assert.equal(spawned[0].options.env.HAGEMI_PANEL_PORT, '5555');
   } finally { done(); }
 });
 

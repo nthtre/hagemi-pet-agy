@@ -13,9 +13,9 @@
 
 ## 2. 与原仓库的差异总览
 
-本 Fork 相对 `upstream/main` 目前仅保留两大块定制差异（可随时用 `git diff --stat upstream/main..HEAD` 核对）：
+本 Fork 相对 `upstream/main` 目前仅保留**一块核心定制差异**（桌面壳完全与原版 Electron 保持一致，可随时用 `git diff --stat upstream/main..HEAD` 核对）：
 
-### 差异 A：自定义 AI API 提供商（Custom API Providers）
+### 差异：自定义 AI API 提供商（Custom API Providers）
 
 允许桌宠的自动吐槽与聊天绕过 Antigravity 内置额度，直接接入第三方或自建模型接口。
 
@@ -26,21 +26,6 @@
   - 新增：[sidecars/pet/lib/custom-api.mjs](../sidecars/pet/lib/custom-api.mjs)、[test/custom-api.test.mjs](../test/custom-api.test.mjs)
   - 修改：[sidecars/pet/lib/settings.mjs](../sidecars/pet/lib/settings.mjs)、[sidecars/pet/lib/brain.mjs](../sidecars/pet/lib/brain.mjs)、[sidecars/pet/lib/chat.mjs](../sidecars/pet/lib/chat.mjs)、[sidecars/pet/lib/lines.mjs](../sidecars/pet/lib/lines.mjs)、[sidecars/pet/main.mjs](../sidecars/pet/main.mjs)、[sidecars/pet/renderer/pet.js](../sidecars/pet/renderer/pet.js)、[sidecars/pet/renderer/styles.js](../sidecars/pet/renderer/styles.js)
   - 测试：[test/brain.test.mjs](../test/brain.test.mjs)、[test/chat.test.mjs](../test/chat.test.mjs)、[test/settings.test.mjs](../test/settings.test.mjs)
-
-### 差异 B：Windows 原生 Rust + WebView2 桌宠壳
-
-替代 Windows 下约 300 MB 的独立 Electron 运行时下载，改为约 1 MB 的轻量 Rust 壳复用系统 Edge WebView2。
-
-- **运行策略**：
-  - Windows 上若存在 `desktop/hagemi-desktop.exe`，`DesktopPet` 优先启动它（无需下载 Electron）。
-  - 设置环境变量 `HAGEMI_DESKTOP_RUNTIME=electron` 或 `HAGEMI_ELECTRON=<路径>` 可随时回退到 Electron。
-  - macOS / Linux 保持原版 Electron 行为不变。
-- **窗口与交互特性**：
-  - 完整实现与 `desktop/preload.cjs` 对齐的 `window.hagemiDesktop` 桥接（透明置顶、动态鼠标穿透、按需聚焦、系统托盘与多屏切换菜单、全局快捷键 `Ctrl+Alt+H`、Win32 GDI 截屏、宿主 PID 退出监听）。
-  - 光标轮询降为 ~30Hz，并始终保留 `WS_EX_TOOLWINDOW`（隐藏任务栏/Alt+Tab，同时天然避免 Chrome 窗口遮挡白屏）。
-- **涉及文件**：
-  - 新增：[desktop-webview2/](../desktop-webview2/Cargo.toml)（Rust 源码与 `Cargo.lock`）、[desktop/hagemi-desktop.exe](../desktop/hagemi-desktop.exe)（预编译 Release 二进制）、[scripts/build-desktop-win.mjs](../scripts/build-desktop-win.mjs)
-  - 修改：[package.json](../package.json)（新增 `build:desktop-win` 脚本）、[.gitignore](../.gitignore)（忽略 `desktop-webview2/target/`）、[sidecars/pet/lib/electron-setup.mjs](../sidecars/pet/lib/electron-setup.mjs)、[sidecars/pet/lib/desktop-pet.mjs](../sidecars/pet/lib/desktop-pet.mjs)、[test/desktop-pet.test.mjs](../test/desktop-pet.test.mjs)
 
 ### 已合入上游的历史修复（不再构成差异）
 
@@ -64,18 +49,6 @@
 | `sidecars/pet/renderer/pet.js` | 设置面板中自定义 API 控件（Provider 选择、Base URL、Key、Model、测试按钮）及中英文绑定 | 上游重构设置 UI 时最容易冲突，优先采纳上游布局结构再把自定义 API 区块迁回 |
 | `sidecars/pet/lib/lines.mjs` | 自定义 API 相关的中英文 UI 文案和报错文案 | 保留两边的 key，不覆盖上游新增文案 |
 
-### 关键接口同步提醒（WebView2 壳）
-
-合并上游新版本后，务必查看 `desktop/preload.cjs` 和 `desktop/main.mjs` 是否有新增或变更的接口：
-
-```powershell
-git diff upstream/main -- desktop/preload.cjs desktop/main.mjs
-```
-
-如果上游给 `window.hagemiDesktop` 新增了方法、事件或托盘命令，需要同步更新：
-1. [desktop-webview2/src/main.rs](../desktop-webview2/src/main.rs) 中的 `INIT_SCRIPT` 与 `UserEvent::Ipc` / 托盘菜单逻辑；
-2. 重新执行 `npm run build:desktop-win` 更新 [desktop/hagemi-desktop.exe](../desktop/hagemi-desktop.exe)。
-
 ---
 
 ## 4. 升级适配标准流程（PowerShell）
@@ -89,7 +62,7 @@ cd d:\Document\Antigravity\Coding\hagemi-pet-agy
 git status
 git fetch upstream
 
-# 2. 先预览上游变动（重点留意 desktop/ 和 sidecars/pet/）
+# 2. 先预览上游变动
 git log --oneline HEAD..upstream/main
 git diff --stat HEAD..upstream/main
 
@@ -103,17 +76,14 @@ git merge upstream/main
 # 4. 跑全量单元测试
 npm test
 
-# 5. 若上游改动了 desktop/preload.cjs 或桌面壳逻辑，同步更新 Rust 壳后重编
-npm run build:desktop-win
-
-# 6. 更新本文档顶部的「当前已同步基线」commit 与版本号后提交
+# 5. 更新本文档顶部的「当前已同步基线」commit 与版本号后提交
 git add -A
 git commit -m "Merge upstream vX.Y.Z and adapt fork customizations"
 
-# 7. 本地重装插件并实测（验证自定义 API、悬浮桌宠、点击穿透与看屏幕）
+# 6. 本地重装插件并实测（验证自定义 API、悬浮桌宠、点击穿透与看屏幕）
 npm run install:local
 
-# 8. 推送到自己的 fork
+# 7. 推送到自己的 fork
 git push origin main
 ```
 
@@ -124,8 +94,6 @@ git push origin main
 | 用途 | 命令 |
 | :--- | :--- |
 | 运行全部单元测试 | `npm test` |
-| 编译 Windows WebView2 桌宠壳 | `npm run build:desktop-win` |
 | 安装到本地 Antigravity | `npm run install:local` |
 | 卸载本地安装的插件 | `npm run uninstall:local` |
 | 查看与原仓库的全部文件差异 | `git diff --stat upstream/main..HEAD` |
-| 临时切回 Electron 桌面壳调试 | 设置环境变量 `HAGEMI_DESKTOP_RUNTIME=electron` 后启动 |

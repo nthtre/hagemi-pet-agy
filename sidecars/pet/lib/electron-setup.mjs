@@ -37,18 +37,6 @@ export function executableIn(folder, platform = process.platform) {
   return join(folder, relative);
 }
 
-// Optional lightweight native WebView2 host built for Windows (desktop-webview2/).
-export function nativeExecutableIn(appDir = DESKTOP_APP_DIR, platform = process.platform) {
-  return platform === 'win32' ? join(appDir, 'hagemi-desktop.exe') : null;
-}
-
-export function findNativeHost({ appDir = DESKTOP_APP_DIR, env = process.env, platform = process.platform } = {}) {
-  if (env.HAGEMI_ELECTRON || String(env.HAGEMI_DESKTOP_RUNTIME || '').toLowerCase() === 'electron') return null;
-  const candidate = nativeExecutableIn(appDir, platform);
-  if (!candidate) return null;
-  try { return statSync(candidate).isFile() ? candidate : null; } catch { return null; }
-}
-
 // The runtime to launch: the pinned version if present, else any other one already unpacked,
 // else one a developer installed with npm in desktop/ or pointed to with HAGEMI_ELECTRON.
 export function findElectron({ runtimeDir, appDir = DESKTOP_APP_DIR, env = process.env, platform = process.platform, arch = process.arch } = {}) {
